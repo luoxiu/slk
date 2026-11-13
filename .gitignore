@@ -1,0 +1,18 @@
+bin/
+dist/
+/slk
+*.db
+*.db-journal
+.superpowers/
+.env
+.worktrees/
+slk-debug.log
+
+# HAR captures of the Slack client. These carry live xoxc/xoxd
+# credentials and real message content, so they must never be
+# committed. Sanitized extracts belong in testdata/ instead.
+*.har
+
+# Editor swap files (vim sessions over PTY leave these behind; one was
+# committed by a `git add -A` that swept it in).
+*.swp

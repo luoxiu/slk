@@ -1,0 +1,471 @@
+// internal/ui/reducer_mouse.go
+//
+// Mouse-router reducer for App.Update (Phase 4m).
+//
+// Owns the two remaining mouse Update arms that act as multi-panel
+// routers:
+//
+//	tea.MouseWheelMsg  - viewport scroll for the panel under the
+//	                     cursor (sidebar, messages pane / threads
+//	                     view, thread panel). Decoupled from j/k
+//	                     selection. Triggers maybeFetchOlderHistory
+//	                     on the messages pane when the viewport
+//	                     hits the top.
+//	tea.MouseClickMsg  - panel-router: workspace rail (switch
+//	                     workspace), sidebar (channel select /
+//	                     threads view), messages pane (threads
+//	                     click / reaction hit-test / image hit-test
+//	                     / drag begin), thread panel (reaction
+//	                     hit-test / drag begin).
+//
+// Free reducer (not controller-absorbed) because both arms route
+// across multiple sub-models: the sidebar, messagepane, threadPanel,
+// workspaceRail, threadsView, drag controller, workspaceSvc
+// service, and reaction toggle helper. No single existing
+// controller owns this cross-section.
+//
+// MouseMotionMsg, MouseReleaseMsg, and autoScrollTickMsg moved to
+// dragSelection.Handle in Phase 4c because those three are
+// drag-FSM-specific. Click+Wheel are deliberately separated -- they
+// orchestrate panel routing and other concerns beyond drag.
+package ui
+
+import (
+	"time"
+
+	tea "charm.land/bubbletea/v2"
+
+	"github.com/gammons/slk/internal/ui/messages"
+)
+
+var reduceMouse reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
+	switch m := msg.(type) {
+	case tea.MouseWheelMsg:
+		return reduceMouseWheel(a, m), true
+
+	case tea.MouseClickMsg:
+		return reduceMouseClick(a, m), true
+	}
+	return nil, false
+}
+
+// reduceMouseWheel handles tea.MouseWheelMsg. Extracted to keep the
+// reduceMouse dispatch switch readable.
+//
+// Wheel notches scroll the viewport of the panel under the cursor,
+// regardless of which panel currently has keyboard focus. In the
+// messages pane the selected-message cursor follows the scroll,
+// clamping to the nearest visible message (see viewInternal's
+// cursor-clamp step). The sidebar/threads panels keep their own
+// scroll/selection coupling.
+func reduceMouseWheel(a *App, m tea.MouseWheelMsg) tea.Cmd {
+	if a.bootstrap.IsLoading() {
+		return nil
+	}
+	// Drain any pending held-key scroll so the wheel scroll applies on
+	// top of the up-to-date viewport/selection (see coalesceContentScroll).
+	a.flushScrollCoalesce()
+	var up bool
+	switch m.Button {
+	case tea.MouseWheelUp:
+		up = true
+	case tea.MouseWheelDown:
+		up = false
+	default:
+		return nil
+	}
+	// When a modal overlay is open it owns the screen, so the wheel
+	// must scroll the items inside the modal rather than the panel
+	// under the cursor on the main tab behind it. We replay each
+	// wheel notch as the modal's own up/down navigation through
+	// dispatchModeKey -- the exact path the arrow keys take -- so
+	// every modal scrolls correctly without a bespoke per-modal
+	// wheel API, and the wheel never leaks through to the main tab.
+	if a.mode.IsModalOverlay() {
+		return scrollActiveModal(a, up)
+	}
+	// Lines moved per wheel notch -- configured via
+	// [appearance].mouse_wheel_lines (default 3, matches typical
+	// terminal behavior). Each pane's View() clamps its cursor to
+	// the visible window after a wheel scroll, so the next j/k
+	// continues from a row on screen rather than snapping back to
+	// the row selected before the scroll.
+	wheelLinesPerNotch := a.mouseWheelLines
+	if wheelLinesPerNotch < 1 {
+		wheelLinesPerNotch = 1
+	}
+	x := m.X
+	switch {
+	case x < a.layout.RailWidth():
+		// Workspace rail: no scroll here.
+		return nil
+	case a.sidebarVisible && x < a.layout.SidebarEnd():
+		if up {
+			a.sidebar.ScrollUp(wheelLinesPerNotch)
+		} else {
+			a.sidebar.ScrollDown(wheelLinesPerNotch)
+		}
+		return nil
+	case x < a.layout.MsgEnd():
+		if a.view == ViewThreads {
+			if up {
+				a.threadsView.ScrollUp(wheelLinesPerNotch)
+			} else {
+				a.threadsView.ScrollDown(wheelLinesPerNotch)
+			}
+			// No openSelectedThreadCmd here: pure viewport scroll
+			// does not change the highlighted thread card.
+			return nil
+		}
+		if a.view == ViewActivity {
+			if up {
+				a.activityView.ScrollUp(wheelLinesPerNotch)
+			} else {
+				a.activityView.ScrollDown(wheelLinesPerNotch)
+			}
+			return nil
+		}
+		if up {
+			a.messagepane.ScrollUp(wheelLinesPerNotch)
+			// Backfill older history when the viewport hits the
+			// top (selection-based AtTop check moved to handleUp).
+			return a.maybeFetchOlderHistory(a.messagepane.ViewportAtTop())
+		}
+		a.messagepane.ScrollDown(wheelLinesPerNotch)
+		return nil
+	case a.threadVisible && x < a.layout.ThreadEnd():
+		if up {
+			a.threadPanel.ScrollUp(wheelLinesPerNotch)
+		} else {
+			a.threadPanel.ScrollDown(wheelLinesPerNotch)
+		}
+		return nil
+	}
+	return nil
+}
+
+// scrollActiveModal translates one wheel notch into the active
+// modal's up/down navigation, replaying it mouseWheelLines times
+// through dispatchModeKey (the same dispatch the arrow keys use).
+// Returns the batched cmds the modal handlers produced (usually
+// nil for plain navigation). The caller guarantees a modal mode
+// is active.
+func scrollActiveModal(a *App, up bool) tea.Cmd {
+	code := tea.KeyDown
+	if up {
+		code = tea.KeyUp
+	}
+	steps := a.mouseWheelLines
+	if steps < 1 {
+		steps = 1
+	}
+	var cmds []tea.Cmd
+	for i := 0; i < steps; i++ {
+		if cmd := dispatchModeKey(a, tea.KeyPressMsg{Code: code}); cmd != nil {
+			cmds = append(cmds, cmd)
+		}
+	}
+	return tea.Batch(cmds...)
+}
+
+// reduceMouseClick handles tea.MouseClickMsg. Extracted from the
+// reduceMouse dispatch switch because the arm is ~120 lines (four
+// panel-router branches: workspace rail, sidebar, messages pane,
+// thread panel; each with its own hit-test sequence).
+func reduceMouseClick(a *App, m tea.MouseClickMsg) tea.Cmd {
+	if a.bootstrap.IsLoading() {
+		return nil
+	}
+	if m.Button != tea.MouseLeft {
+		return nil
+	}
+	// When a modal overlay owns the screen, route the click to the
+	// modal (select a row / dismiss on outside-click) instead of the
+	// main-tab panels behind it. See reducer_modal_click.go.
+	if a.mode.IsModalOverlay() {
+		return reduceModalClick(a, m)
+	}
+	// A click sets the selection absolutely (ClickAt below), so any
+	// pending held-key scroll moves would be immediately overwritten --
+	// discard them rather than apply (and let any in-flight flush tick
+	// no-op). Prevents a post-click selection jump when the tick fires.
+	a.scrollPending = 0
+	x := m.X
+	statusHeight := 1
+	if m.Y >= a.height-statusHeight {
+		return nil // click on status bar, ignore
+	}
+
+	// Determine which panel was clicked.
+	switch {
+	case x < a.layout.RailWidth():
+		if a.compose.Uploading() || a.threadCompose.Uploading() {
+			return toastWithClear(a, "Upload in progress", 2*time.Second)
+		}
+		// Workspace rail: clicking a workspace tile switches to
+		// that workspace (same code path as the 1-9 keybinds and
+		// the workspace finder). The rail has no border above, so
+		// the panel-local y is just m.Y.
+		item, ok := a.workspaceRail.ClickAt(m.Y)
+		if !ok {
+			return nil
+		}
+		if a.workspaceSvc == nil || item.ID == a.workspaceRail.SelectedID() {
+			return nil
+		}
+		return a.switchWorkspace(item.ID)
+
+	case a.sidebarVisible && x < a.layout.SidebarEnd():
+		a.focusedPanel = PanelSidebar
+		sidebarY := m.Y - 1 // account for top border
+		if sidebarY < 0 {
+			return nil
+		}
+		if item, ok := a.sidebar.ClickAt(sidebarY); ok {
+			return func() tea.Msg {
+				return ChannelSelectedMsg{ID: item.ID, Name: item.Name, Type: item.Type}
+			}
+		}
+		// ClickAt returns ok=false for every row that is not a
+		// channel: the synthetic Threads and Activity rows and section
+		// headers. It has still moved the sidebar's own selection to the
+		// clicked row, so dispatch on that -- in the same order as
+		// handleEnter, which is the keyboard half of this decision.
+		// The two must stay in step: a row that responds to Enter but
+		// not to a click reads as a dead row.
+		if a.sidebar.IsThreadsSelected() {
+			return func() tea.Msg { return ThreadsViewActivatedMsg{} }
+		}
+		if a.sidebar.IsActivitySelected() {
+			return func() tea.Msg { return ActivityViewActivatedMsg{} }
+		}
+		// Section header: expand or collapse it in place, matching the
+		// Enter behaviour. Returns false when the selected row is not
+		// a header.
+		if a.sidebar.ToggleCollapseSelected() {
+			return nil
+		}
+		return nil
+
+	case x < a.layout.MsgEnd():
+		// Interim Phase 2 guard: per-window mouse routing lands in
+		// Phase 4 (window-management design §6). With splits active,
+		// PanelAt still maps the entire messages region to the single
+		// live pane, so a click on a placeholder window would start a
+		// drag selection in the live channel at bogus coordinates.
+		// Swallow clicks (and therefore drags — they can only begin
+		// here); mouse-wheel scrolling of the live pane stays enabled.
+		if a.wins.Len() > 1 {
+			return nil
+		}
+		// The full-screen image preview replaces the messages pane, but
+		// the pane's last hit rects stay cached (View skips the region
+		// while the preview is open). A click on the preview image would
+		// otherwise hit-test against those hidden rects and open a link
+		// or download a file underneath it. The rail and sidebar sit
+		// outside the preview and keep working.
+		if a.preview.Active() {
+			return nil
+		}
+		a.focusedPanel = PanelMessages
+		// In the threads-list view, the messages-pane region
+		// renders threadsView, not the channel messages. Route
+		// the click through threadsView.ClickAt so the cursor
+		// follows the click, then open the highlighted thread
+		// (mirrors the mouse-wheel branch above and the j/k/Enter
+		// paths). The messagepane drag-selection / reaction /
+		// image-hit-test code below operates on the (hidden)
+		// channel pane and must not run here.
+		if a.view == ViewThreads {
+			panel, _, py, ok := a.panelAt(m.X, m.Y)
+			if ok && panel == PanelMessages && py >= 0 && a.threadsView.ClickAt(py) {
+				return a.openSelectedThreadCmd(false)
+			}
+			return nil
+		}
+		// In the Activity view the messages-pane region renders
+		// activityView; route the click through activityView.ClickAt so
+		// the cursor follows, then open the highlighted item (mirrors
+		// the ViewThreads branch and the j/k/Enter paths).
+		if a.view == ViewActivity {
+			panel, _, py, ok := a.panelAt(m.X, m.Y)
+			if ok && panel == PanelMessages && py >= 0 && a.activityView.ClickAt(py) {
+				if it, ok := a.activityView.SelectedItem(); ok {
+					team := a.activeTeamID
+					return func() tea.Msg { return ActivitySelectedMsg{TeamID: team, Item: it} }
+				}
+			}
+			return nil
+		}
+		panel, px, py, ok := a.panelAt(m.X, m.Y)
+		if !ok || panel != PanelMessages || py < 0 {
+			return nil
+		}
+		// The compose region: a click there starts composing, the
+		// mouse equivalent of `i`. Checked before the content hit
+		// tests because the compose rows sit below every message row.
+		if a.layout.msgComposeTop > 0 && py >= a.layout.msgComposeTop {
+			return a.beginInsertMode(false)
+		}
+		// Hit-test reactions and inline images first: a click
+		// that lands inside a pill toggles the user's reaction;
+		// a click inside an image footprint opens the full-screen
+		// preview. Either takes precedence over the
+		// drag-to-copy selection and the click-to-select-message
+		// behavior on this panel. lastHits / lastReactionHits are
+		// keyed in pane-local content coordinates (chrome already
+		// stripped), so we subtract chromeHeight here, mirroring
+		// the convention used by ClickAt / BeginSelectionAt.
+		if cmd, hit := a.toggleReactionAt(a.messagepane, a.activeChannelID, a.messagepane.Messages(), px, py); hit {
+			return cmd
+		}
+		if cmd, hit := a.openImagePreviewAt(a.messagepane, a.activeChannelID, px, py); hit {
+			return cmd
+		}
+		if cmd, hit := a.downloadFileAt(a.messagepane, a.activeChannelID, px, py); hit {
+			return cmd
+		}
+		if cmd, hit := a.openLinkAt(a.messagepane, px, py); hit {
+			return cmd
+		}
+		a.drag.Begin(PanelMessages, px, py)
+		a.messagepane.BeginSelectionAt(py, px)
+		// Remember whether this press actually landed on a message
+		// row -- MouseReleaseMsg uses this to decide whether a
+		// plain click (no drag) should open the message's thread
+		// (mirrors pressing Enter on the selected message).
+		a.drag.SetClickedMessage(a.messagepane.ClickAt(py))
+		return nil
+
+	case a.threadVisible && x < a.layout.ThreadEnd():
+		// Same preview guard as the messages branch: the preview covers
+		// the thread region too, and its cached hit rects must not
+		// react to clicks on the preview image.
+		if a.preview.Active() {
+			return nil
+		}
+		a.focusedPanel = PanelThread
+		panel, px, py, ok := a.panelAt(m.X, m.Y)
+		if !ok || panel != PanelThread || py < 0 {
+			return nil
+		}
+		// The breadcrumb's channel label: clicking it closes the thread and
+		// returns to the channel, the mouse equivalent of the hint's esc and
+		// the up-level navigation the breadcrumb names. Checked before the
+		// content hit tests: the breadcrumb row is chrome above every reply.
+		if a.threadPanel.HitTestBreadcrumbChannel(py, px) {
+			// An upload in flight refuses the close (CloseThread drops
+			// it), so refuse the whole sequence: switching mode first
+			// would drop the user out of insert mode with the thread
+			// still open. Mirrors the upload guards on every other
+			// thread-closing path.
+			if a.compose.Uploading() || a.threadCompose.Uploading() {
+				return toastWithClear(a, "Upload in progress", 2*time.Second)
+			}
+			// Same tail as esc out of insert mode: CloseThread handles
+			// cancelEdit, and a queued action prompt opens on the way
+			// back to normal.
+			a.SetMode(ModeNormal)
+			a.compose.Blur()
+			a.closeThreadByUser()
+			return a.tryOpenActionPrompt()
+		}
+
+		// The thread pane's own compose region, same as the channel
+		// pane's above but targeting the thread compose.
+		if a.layout.threadComposeTop > 0 && py >= a.layout.threadComposeTop {
+			return a.beginInsertMode(true)
+		}
+		// Hit-test reactions and inline images first on the thread
+		// pane too.
+		if cmd, hit := a.toggleReactionAt(a.threadPanel, a.threadPanel.ChannelID(), a.threadPanel.Replies(), px, py); hit {
+			return cmd
+		}
+		if cmd, hit := a.openImagePreviewAt(a.threadPanel, a.threadPanel.ChannelID(), px, py); hit {
+			return cmd
+		}
+		if cmd, hit := a.downloadFileAt(a.threadPanel, a.threadPanel.ChannelID(), px, py); hit {
+			return cmd
+		}
+		if cmd, hit := a.openLinkAt(a.threadPanel, px, py); hit {
+			return cmd
+		}
+		a.drag.Begin(PanelThread, px, py)
+		a.threadPanel.BeginSelectionAt(py, px)
+		a.threadPanel.ClickAt(py)
+		return nil
+	}
+	return nil
+}
+
+// openLinkAt opens the hyperlink at pane-local (px, py) in p, if there
+// is one - the mouse equivalent of `o`. Takes precedence over the
+// drag-to-copy selection. A file line wins over it: downloadFileAt runs
+// first at the call site, since downloading is the more specific intent
+// for the line's own span.
+func (a *App) openLinkAt(p contentPane, px, py int) (tea.Cmd, bool) {
+	contentY := py - p.ChromeHeight()
+	if contentY < 0 {
+		return nil, false
+	}
+	if url, ok := p.HitTestLink(contentY, px); ok {
+		return func() tea.Msg { return OpenLinkMsg{URL: url} }, true
+	}
+	return nil, false
+}
+
+// toggleReactionAt toggles the reaction whose pill is at pane-local
+// (px, py) in p, if there is one. items are the pane's messages as
+// HitTestReaction indexes them (Messages() or Replies()).
+func (a *App) toggleReactionAt(p contentPane, channelID string, items []messages.MessageItem, px, py int) (tea.Cmd, bool) {
+	if contentY := py - p.ChromeHeight(); contentY >= 0 {
+		if idx, emojiName, hit := p.HitTestReaction(contentY, px); hit && emojiName != "" {
+			if idx >= 0 && idx < len(items) {
+				return a.toggleReactionOnMessageItem(channelID, items[idx], emojiName), true
+			}
+		}
+	}
+	return nil, false
+}
+
+// openImagePreviewAt opens the full-screen preview of the inline image
+// at pane-local (px, py) in p, if there is one.
+func (a *App) openImagePreviewAt(p contentPane, channelID string, px, py int) (tea.Cmd, bool) {
+	contentY := py - p.ChromeHeight()
+	if contentY < 0 {
+		return nil, false
+	}
+	ts, attIdx, hit := p.HitTestImage(contentY, px)
+	if !hit {
+		return nil, false
+	}
+	return func() tea.Msg {
+		return messages.OpenImagePreviewMsg{Channel: channelID, TS: ts, AttIdx: attIdx}
+	}, true
+}
+
+// downloadFileAt downloads and opens the file whose "[File]" line is
+// at pane-local (px, py) in p, if there is one: the click form of `d`.
+func (a *App) downloadFileAt(p contentPane, channelID string, px, py int) (tea.Cmd, bool) {
+	contentY := py - p.ChromeHeight()
+	if contentY < 0 {
+		return nil, false
+	}
+	ts, attIdx, hit := p.HitTestFile(contentY, px)
+	if !hit {
+		return nil, false
+	}
+	msg, ok := a.findMessageInActiveChannel(channelID, ts)
+	if !ok || attIdx < 0 || attIdx >= len(msg.Attachments) {
+		return nil, false
+	}
+	att := msg.Attachments[attIdx]
+	// The span classifier keys a [File] line by its permalink, not by
+	// whether a download URL exists, so a file attachment without one
+	// can reach here. Refuse rather than dispatch a download that can
+	// only fail; the click then falls through to the link handler.
+	if att.DownloadURL == "" {
+		return nil, false
+	}
+	return func() tea.Msg { return DownloadFileMsg{Attachment: att} }, true
+}
