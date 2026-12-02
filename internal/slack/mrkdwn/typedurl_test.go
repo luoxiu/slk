@@ -61,7 +61,20 @@ func TestConvert_TypedURLGaps(t *testing.T) {
 		{"> https://one.example\n> https://two.example", "> <https://one.example>\n> <https://two.example>", []string{"https://one.example", "https://two.example"}},
 		{"> > https://one.example\n> > https://two.example", "> <https://one.example>\n> <https://two.example>", []string{"https://one.example", "https://two.example"}},
 		{"> > https://one.example\n> >\n> > https://two.example", "> <https://one.example>\n>\n> <https://two.example>", []string{"https://one.example", "https://two.example"}},
+		// After a non-ASCII character goldmark offers no parser: a
+		// full-width colon or bracket, CJK text with no space.
+		{"能看到：https://example.com/a?b=1", "能看到：<https://example.com/a?b=1>", []string{"https://example.com/a?b=1"}},
+		{"（https://example.com/a）", "（<https://example.com/a>）", []string{"https://example.com/a"}},
+		{"「https://example.com/a」，好", "「<https://example.com/a>」，好", []string{"https://example.com/a"}},
+		{"中文https://example.com/a 后面", "中文<https://example.com/a> 后面", []string{"https://example.com/a"}},
+		{"**见：https://example.com/a**", "*见：<https://example.com/a>*", []string{"https://example.com/a"}},
+		// Split over several Text nodes at '_', still one URL.
+		{"见：https://example.com/a_b_c?x=1", "见：<https://example.com/a_b_c?x=1>", []string{"https://example.com/a_b_c?x=1"}},
+		{"- 一：https://one.example\n- 二：https://two.example", "• 一：<https://one.example>\n• 二：<https://two.example>", []string{"https://one.example", "https://two.example"}},
 		// Still not links.
+		{"`见：https://example.com`", "`见：https://example.com`", nil},
+		{"[见：https://example.com/a](https://example.com/b)", "<https://example.com/b|见：https://example.com/a>", []string{"https://example.com/b"}},
+		{"éhttps://example.com", "éhttps://example.com", nil},
 		{"foo:bar", "foo:bar", nil},
 		{"say \"hi\"", "say \"hi\"", nil},
 		{"# Title", "# Title", nil},

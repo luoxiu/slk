@@ -96,24 +96,49 @@ func (w *walker) flushSection() {
 
 // walkInlineChildren walks the children of n as inline content.
 func (w *walker) walkInlineChildren(n ast.Node) {
-	for c := n.FirstChild(); c != nil; c = c.NextSibling() {
-		w.walkInline(c)
+	for c := n.FirstChild(); c != nil; {
+		if _, ok := c.(*ast.Text); !ok || w.inheritedStyle.Code {
+			w.walkInline(c)
+			c = c.NextSibling()
+			continue
+		}
+		// A run of text goes out as one string, so a typed URL that
+		// goldmark split over several Text nodes (at a '_' or a '?')
+		// is seen whole by appendRawText.
+		var run strings.Builder
+		for ; c != nil; c = c.NextSibling() {
+			t, ok := c.(*ast.Text)
+			if !ok {
+				break
+			}
+			run.WriteString(w.inlineText(t))
+		}
+		// Linkify has linked the URLs it reached; the ones left in the
+		// text follow a character goldmark offers no inline parser, a
+		// non-ASCII one such as '：' or '中' (typedurl.go).
+		w.appendRawText(run.String())
 	}
+}
+
+// inlineText is the text of t as it goes out, line break included.
+func (w *walker) inlineText(t *ast.Text) string {
+	seg := t.Segment
+	// CommonMark backslash-escapes (\*, \_, etc.) appear in the
+	// source segment as the literal "\X". Unescape so they emit
+	// as literal X without inline formatting.
+	s := string(util.UnescapePunctuations(w.source[seg.Start:seg.Stop]))
+	if t.HardLineBreak() || t.SoftLineBreak() {
+		// Slack chat preserves line layout; treat both hard and
+		// soft breaks as literal newlines.
+		s += "\n"
+	}
+	return s
 }
 
 func (w *walker) walkInline(n ast.Node) {
 	switch n := n.(type) {
 	case *ast.Text:
-		seg := n.Segment
-		// CommonMark backslash-escapes (\*, \_, etc.) appear in the
-		// source segment as the literal "\X". Unescape so they emit
-		// as literal X without inline formatting.
-		w.appendText(string(util.UnescapePunctuations(w.source[seg.Start:seg.Stop])))
-		if n.HardLineBreak() || n.SoftLineBreak() {
-			// Slack chat preserves line layout; treat both hard and
-			// soft breaks as literal newlines.
-			w.appendText("\n")
-		}
+		w.appendText(w.inlineText(n))
 	case *ast.RawHTML:
 		// Inline HTML (e.g. <span class=...>) — copy source bytes via
 		// the segments slice so it appears as literal text. Same rationale
