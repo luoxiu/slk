@@ -208,7 +208,18 @@ func agentCommandWords(args []string) string {
 
 func printAgentUsage(w io.Writer) {
 	fmt.Fprintln(w, "usage: slk <command> [arguments] [flags]")
-	fmt.Fprintln(w, "\nCommands (JSON on stdout; exit 0 ok, 1 failure, 2 not signed in):")
+	fmt.Fprintln(w)
+	printAgentCommands(w)
+}
+
+// printAgentCommands lists the agent commands and their shared rules. It
+// is also the tail of `slk --help`: an agent that types --help (or `slk
+// send --help`, or plain `slk` without a terminal) must find `slk message
+// send` there. On 2026-12-08 one tried those three, met only the TUI's help
+// and a TTY error, concluded slk could not send, and posted through another
+// tool that signs every message.
+func printAgentCommands(w io.Writer) {
+	fmt.Fprintln(w, "Commands (JSON on stdout; exit 0 ok, 1 failure, 2 not signed in):")
 	for _, c := range agentCommands() {
 		fmt.Fprintf(w, "  slk %s\n", strings.TrimSpace(c.path+" "+c.synopsis))
 	}
@@ -762,4 +773,25 @@ func truncateRunes(s string, n int) string {
 		count++
 	}
 	return s
+}
+
+// refuseTUI reports whether the TUI should not start for these arguments,
+// and with what exit code, having explained why on stderr: a first word
+// that is no command (`slk send`, `slk thread`) is a typo for one of the
+// agent commands, and without a terminal on stdin and stdout the TUI can
+// only fail with bubbletea's "could not open TTY". Flags fall through as
+// before.
+func refuseTUI(args []string, interactive bool, stderr io.Writer) (int, bool) {
+	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
+		fmt.Fprintf(stderr, "slk: unknown command %q\n\n", agentCommandWords(args))
+		printAgentUsage(stderr)
+		return 1, true
+	}
+	if !interactive {
+		fmt.Fprintln(stderr, "slk: the TUI needs a terminal; without one, use the commands below.")
+		fmt.Fprintln(stderr)
+		printAgentUsage(stderr)
+		return 1, true
+	}
+	return 0, false
 }

@@ -141,6 +141,10 @@ func main() {
 		}
 	}
 
+	if code, refused := refuseTUI(os.Args[1:], term.IsTerminal(int(os.Stdin.Fd())) && term.IsTerminal(int(os.Stdout.Fd())), os.Stderr); refused {
+		os.Exit(code)
+	}
+
 	// Load config early (best-effort) so we can pre-detect the image
 	// rendering protocol and decide whether to skip the emoji width
 	// probe. run() loads config independently as the source of truth;
@@ -204,7 +208,9 @@ Data:    ~/.local/share/slk/
 Cache:   ~/.cache/slk/
 
 Docs:    https://github.com/gammons/slk
+
 `, version)
+	printAgentCommands(os.Stdout)
 }
 
 // newImageHTTPClient builds the HTTP client the avatar/thumbnail
