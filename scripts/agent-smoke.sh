@@ -88,8 +88,15 @@ compare() {
 	local a="$out/old/$name.json" b="$out/new/$name.json"
 	local ca cb
 	ca=$(cat "$out/old/$name.exit") cb=$(cat "$out/new/$name.exit")
+	# A command the new build added: the old one rejects it as unknown.
+	# That is the change itself, not a regression.
+	if [ "$ca" != 0 ] && [ "$cb" = 0 ] && grep -q 'unknown command' "$out/old/$name.err"; then
+		line "$label" "只有新版有（旧版不认这条命令）"
+		return
+	fi
 	if [ "$ca" != 0 ] || [ "$cb" != 0 ]; then
-		line "$label" "失败（退出码 old=$ca new=$cb）"
+		# ${} keeps bash 3.2 from reading the full-width bracket into the name.
+		line "$label" "失败（退出码 old=${ca} new=${cb}）"
 		[ "$ca" = 0 ] || detail "old: $(head -c 300 "$out/old/$name.err")"
 		[ "$cb" = 0 ] || detail "new: $(head -c 300 "$out/new/$name.err")"
 		failed=1
