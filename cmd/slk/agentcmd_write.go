@@ -1,6 +1,7 @@
 // This file implements the agent commands that write to Slack: message
 // send, message react add/remove, message edit and message delete. A
-// send with --attach is an upload, in agentcmd_files.go.
+// send with --attach is an upload, in agentcmd_files.go; one with --at
+// or --in is scheduled, in agentcmd_scheduled.go.
 // Each starts with requireWritable, before opening a client, so safe
 // mode refuses without a request. See
 // docs/superpowers/specs/2026-11-12-agent-cli-design.md.
@@ -16,6 +17,7 @@ package main
 import (
 	"context"
 	"strings"
+	"time"
 
 	"github.com/gammons/slk/internal/ids"
 	"github.com/gammons/slk/internal/slackurl"
@@ -64,6 +66,7 @@ func runAgentMessageSend(ctx context.Context, env *agentEnv, args []string) erro
 	threadFlag := f.String("thread-ts", "", "reply in the thread whose root has this `ts`")
 	var attach agentPathList
 	f.Var(&attach, "attach", "upload the file at `path` (repeat for more); <text>, optional then, is the comment on the last file")
+	schedule := f.schedule()
 	pos, err := f.parse(args)
 	if err != nil {
 		return err
@@ -79,6 +82,15 @@ func runAgentMessageSend(ctx context.Context, env *agentEnv, args []string) erro
 	}
 	if err := checkAgentTS(f, "thread-ts", *threadFlag); err != nil {
 		return err
+	}
+	var at time.Time
+	if schedule.set() {
+		if len(attach) > 0 {
+			return f.usageError("--attach cannot be scheduled: Slack schedules text only")
+		}
+		if at, err = schedule.due(time.Now()); err != nil {
+			return f.usageError("%v", err)
+		}
 	}
 	// Every file is checked and opened before the client, so a bad
 	// path stops the command before any request.
@@ -99,6 +111,9 @@ func runAgentMessageSend(ctx context.Context, env *agentEnv, args []string) erro
 	}
 	if len(files) > 0 {
 		return uploadAgentFiles(ctx, env, client, target.ChannelID, thread, pos[1], files)
+	}
+	if !at.IsZero() {
+		return scheduleAgentMessage(ctx, env, client, target.ChannelID, thread, pos[1], at)
 	}
 	var ts string
 	if thread == "" {

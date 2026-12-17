@@ -24,8 +24,8 @@ func TestWrapRows_LongTimestampOnlyOnSelected(t *testing.T) {
 	r := RenderMessage(items[0], width, m.renderContext(), RenderOptions{})
 	w := WrapRows(items[0], r, width, NewWrapStyles(true, false))
 
-	if len(w.Lines) != len(w.Selected) || len(w.Lines) != len(w.Plain) {
-		t.Fatalf("variants differ in height: lines=%d selected=%d plain=%d", len(w.Lines), len(w.Selected), len(w.Plain))
+	if len(w.Lines) != len(rowSelected(w, width, true, false)) || len(w.Lines) != len(w.Plain) {
+		t.Fatalf("variants differ in height: lines=%d selected=%d plain=%d", len(w.Lines), len(rowSelected(w, width, true, false)), len(w.Plain))
 	}
 	if w.ShortSrc != r.Content {
 		t.Errorf("ShortSrc should be the short-timestamp content when the selected header changes")
@@ -33,7 +33,7 @@ func TestWrapRows_LongTimestampOnlyOnSelected(t *testing.T) {
 	if got := ansi.Strip(strings.Join(w.Lines, "\n")); strings.Contains(got, "Tue Sep 29") {
 		t.Errorf("unselected rows carry the long timestamp:\n%s", got)
 	}
-	if got := ansi.Strip(strings.Join(w.Selected, "\n")); !strings.Contains(got, "Tue Sep 29, 3:40 PM") {
+	if got := ansi.Strip(strings.Join(rowSelected(w, width, true, false), "\n")); !strings.Contains(got, "Tue Sep 29, 3:40 PM") {
 		t.Errorf("selected rows lack the long timestamp:\n%s", got)
 	}
 	for i, p := range w.Plain {
@@ -42,8 +42,8 @@ func TestWrapRows_LongTimestampOnlyOnSelected(t *testing.T) {
 		}
 	}
 	short := NewWrapStyles(true, false).SelectedVariant(w.ShortSrc, width)
-	if len(short) != len(w.Selected) {
-		t.Errorf("short variant height %d != selected %d", len(short), len(w.Selected))
+	if len(short) != len(rowSelected(w, width, true, false)) {
+		t.Errorf("short variant height %d != selected %d", len(short), len(rowSelected(w, width, true, false)))
 	}
 }
 
@@ -55,7 +55,7 @@ func TestWrapRows_OnlyShortTimestampWhenCompact(t *testing.T) {
 	r := RenderMessage(items[0], width, m.renderContext(), RenderOptions{})
 	w := WrapRows(items[0], r, width, NewWrapStyles(true, true))
 
-	if got := ansi.Strip(strings.Join(w.Selected, "\n")); strings.Contains(got, "Tue Sep 29") {
+	if got := ansi.Strip(strings.Join(rowSelected(w, width, true, false), "\n")); strings.Contains(got, "Tue Sep 29") {
 		t.Errorf("selected rows carry the long timestamp in compact mode:\n%s", got)
 	}
 }
@@ -95,7 +95,7 @@ func TestWrapRows_LongAuthorKeepsAvatarRowsAdjacent(t *testing.T) {
 		rows []string
 	}{
 		{"normal", wrapped.Lines},
-		{"selected", wrapped.Selected},
+		{"selected", rowSelected(wrapped, width, true, false)},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			top, bottom := ansi.Strip(tc.rows[0]), ansi.Strip(tc.rows[1])
@@ -138,15 +138,15 @@ func TestWrapRows_WrappedHeaderKeepsTimestampWholeForSelection(t *testing.T) {
 		t.Errorf("formatted timestamp split across header rows: %q", header)
 	}
 	wrapped := WrapRows(msg, rendered, width, NewWrapStyles(true, false))
-	selected := ansi.Strip(strings.Join(wrapped.Selected, "\n"))
+	selected := ansi.Strip(strings.Join(rowSelected(wrapped, width, true, false), "\n"))
 	if !strings.Contains(selected, LongTimestamp(msg.TS, msg.Timestamp)) {
 		t.Errorf("selected header lost its fitting date-qualified timestamp:\n%s", selected)
 	}
-	if len(wrapped.Selected) != len(wrapped.Lines) {
-		t.Fatalf("selection changed message height: normal=%d selected=%d", len(wrapped.Lines), len(wrapped.Selected))
+	if len(rowSelected(wrapped, width, true, false)) != len(wrapped.Lines) {
+		t.Fatalf("selection changed message height: normal=%d selected=%d", len(wrapped.Lines), len(rowSelected(wrapped, width, true, false)))
 	}
 	headerRows := lipgloss.Height(rendered.Header)
-	for _, rows := range [][]string{wrapped.Lines, wrapped.Selected} {
+	for _, rows := range [][]string{wrapped.Lines, rowSelected(wrapped, width, true, false)} {
 		top, bottom := ansi.Strip(rows[0]), ansi.Strip(rows[1])
 		if col := strings.Index(top, "TOP!"); col < 0 || strings.Index(bottom, "LOW!") != col {
 			t.Errorf("timestamp layout split the avatar:\n%s", ansi.Strip(strings.Join(rows, "\n")))
@@ -166,7 +166,7 @@ func TestWrapRows_WrappedHeaderKeepsTimestampWholeForSelection(t *testing.T) {
 			continue
 		}
 		reactionFound = true
-		for _, rows := range [][]string{wrapped.Lines, wrapped.Selected} {
+		for _, rows := range [][]string{wrapped.Lines, rowSelected(wrapped, width, true, false)} {
 			if hit.RowStart < 0 || hit.RowStart >= len(rows) || !strings.Contains(ansi.Strip(rows[hit.RowStart]), "7") {
 				t.Errorf("reaction hit moved off its row after timestamp layout: row=%d", hit.RowStart)
 			}
@@ -210,8 +210,8 @@ func TestWrapRows_WrappedAvatarHeaderKeepsStatusImageAndTimestamp(t *testing.T) 
 		t.Fatalf("formatted timestamp split across header rows: %q", header)
 	}
 	wrapped := WrapRows(msg, rendered, width, NewWrapStyles(true, false))
-	if len(wrapped.Lines) != len(wrapped.Selected) {
-		t.Fatalf("selection changed message height: normal=%d selected=%d", len(wrapped.Lines), len(wrapped.Selected))
+	if len(wrapped.Lines) != len(rowSelected(wrapped, width, true, false)) {
+		t.Fatalf("selection changed message height: normal=%d selected=%d", len(wrapped.Lines), len(rowSelected(wrapped, width, true, false)))
 	}
 	headerRows := lipgloss.Height(rendered.Header)
 	longTimestamp := LongTimestamp(msg.TS, msg.Timestamp)
@@ -221,7 +221,7 @@ func TestWrapRows_WrappedAvatarHeaderKeepsStatusImageAndTimestamp(t *testing.T) 
 		selected bool
 	}{
 		{"normal", wrapped.Lines, false},
-		{"selected", wrapped.Selected, true},
+		{"selected", rowSelected(wrapped, width, true, false), true},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			frame := strings.Join(tc.rows, "\n")
@@ -313,10 +313,10 @@ func TestWrapRows_OverlongTimestampStaysWithinHeaderBudget(t *testing.T) {
 		}
 	}
 	wrapped := WrapRows(msg, rendered, width, NewWrapStyles(true, false))
-	if len(wrapped.Lines) != len(wrapped.Selected) {
+	if len(wrapped.Lines) != len(rowSelected(wrapped, width, true, false)) {
 		t.Fatal("selection changed the overlong timestamp's row count")
 	}
-	for _, rows := range [][]string{wrapped.Lines, wrapped.Selected} {
+	for _, rows := range [][]string{wrapped.Lines, rowSelected(wrapped, width, true, false)} {
 		if !strings.Contains(ansi.Strip(rows[lipgloss.Height(rendered.Header)]), "body") {
 			t.Errorf("body did not follow the overlong timestamp header: %q", ansi.Strip(strings.Join(rows, "\n")))
 		}
@@ -357,7 +357,7 @@ func TestWrapRows_LongAuthorKeepsHeaderMetadata(t *testing.T) {
 		}
 	}
 	wrapped := WrapRows(msg, rendered, width, NewWrapStyles(true, false))
-	for _, rows := range [][]string{wrapped.Lines, wrapped.Selected} {
+	for _, rows := range [][]string{wrapped.Lines, rowSelected(wrapped, width, true, false)} {
 		if !strings.Contains(ansi.Strip(rows[lipgloss.Height(rendered.Header)]), "body") {
 			t.Fatalf("body did not follow the wrapped header: %q", ansi.Strip(strings.Join(rows, "\n")))
 		}
@@ -401,7 +401,7 @@ func TestWrapRows_WrappedHeaderKeepsActionRowsAligned(t *testing.T) {
 			default:
 				continue
 			}
-			for _, rows := range [][]string{wrapped.Lines, wrapped.Selected} {
+			for _, rows := range [][]string{wrapped.Lines, rowSelected(wrapped, width, true, false)} {
 				if hit.RowStart < 0 || hit.RowStart >= len(rows) || !strings.Contains(ansi.Strip(rows[hit.RowStart]), want) {
 					t.Fatalf("action hit points outside its rendered row: kind=%v row=%d", hit.Kind, hit.RowStart)
 				}
@@ -411,4 +411,133 @@ func TestWrapRows_WrappedHeaderKeepsActionRowsAligned(t *testing.T) {
 	if !foundFile || !foundReaction {
 		t.Fatal("file and reaction actions must both remain reachable")
 	}
+}
+
+// The plain mirror behind mouse selection and copy must not carry the
+// image painter's cells: a kitty placeholder grapheme (an avatar or an
+// emoji drawn as a kitty image) or an inline sixel marker rune. They
+// paste as private-use characters with combining marks.
+// Only kitty placeholder graphemes are blanked in the plain mirror.
+// Literal private-use glyphs (Nerd Font, Powerline) stay text, even in
+// the ranges the sixel markers use: actual sixel markers are resolved
+// into spaces and placements before the mirror is built, so blanking
+// by rune range would eat real message text.
+func TestWrapRows_PlainMirrorDropsOnlyKittyPlaceholders(t *testing.T) {
+	placeholder := string(imgpkg.PlaceholderRune) + "̅̍̎̐"
+	nerdFont := ""
+	sixelRange := string(emojiutil.InlineMarkerLead()) + string(rune(0xE100))
+	content := placeholder + " Alice  9:41 AM\n" + nerdFont + sixelRange + " hi"
+	msg := MessageItem{TS: "1.0", UserID: "U1", UserName: "Alice", Timestamp: "9:41 AM", Text: "hi"}
+	r := RenderedMessage{Content: content, Header: content, HeaderBudget: 80}
+
+	w := WrapRows(msg, r, 60, NewWrapStyles(true, false))
+	var joined strings.Builder
+	for i, p := range w.Plain {
+		joined.WriteString(p.Text)
+		if strings.ContainsRune(p.Text, imgpkg.PlaceholderRune) {
+			t.Errorf("plain row %d carries a kitty placeholder: %q", i, p.Text)
+		}
+		if strings.ContainsAny(p.Text, "̅̍̎̐") {
+			t.Errorf("plain row %d carries placeholder diacritics: %q", i, p.Text)
+		}
+	}
+	plain := joined.String()
+	if !strings.Contains(plain, nerdFont) {
+		t.Errorf("literal Nerd Font glyph was blanked: %q", plain)
+	}
+	if !strings.Contains(plain, sixelRange) {
+		t.Errorf("literal marker-range glyphs were blanked: %q", plain)
+	}
+}
+
+// The avatar gutter width travels from the renderer through the wrapped
+// rows to the entry, so a copy can start at the message content. A row
+// rendered without an avatar has no gutter.
+func TestWrapRows_ContentColFollowsAvatarGutter(t *testing.T) {
+	items := longTSItems()
+	m := New(items, "general")
+	withAvatar := RenderMessage(items[0], 60, m.renderContext(), RenderOptions{Avatar: "AVAV\nAVAV"})
+	if withAvatar.ContentCol != AvatarGutterCols {
+		t.Errorf("ContentCol with avatar = %d, want %d", withAvatar.ContentCol, AvatarGutterCols)
+	}
+	w := WrapRows(items[0], withAvatar, 60, NewWrapStyles(true, false))
+	if w.ContentCol != AvatarGutterCols {
+		t.Errorf("WrapRows ContentCol = %d, want %d", w.ContentCol, AvatarGutterCols)
+	}
+	without := RenderMessage(items[0], 60, m.renderContext(), RenderOptions{})
+	if without.ContentCol != 0 {
+		t.Errorf("ContentCol without avatar = %d, want 0", without.ContentCol)
+	}
+}
+
+// An emoji drawn as a kitty image copies as its text form: the span
+// pass finds the image cells and records the text the renderer
+// registered for the image ID. Unregistered images (avatars, file
+// thumbnails) and the avatar gutter get no span.
+func TestImageTextSpans(t *testing.T) {
+	const id = 9001 // 0x2329: SGR 38;2;0;35;41
+	emojiutil.RegisterImageText(id, ":cat-roomba-very-fast:")
+	placeholder := string(imgpkg.PlaceholderRune)
+	filled := "\x1b[38;2;0;35;41m" + placeholder + placeholder + "\x1b[39m hi"
+
+	spans := imageTextSpans(filled, 40, 1, 0, true, nil)
+	if len(spans) != 1 {
+		t.Fatalf("spans = %+v, want one", spans)
+	}
+	if got := spans[0]; got.Row != 0 || got.Col != 0 || got.Cells != 2 || got.Text != ":cat-roomba-very-fast:" {
+		t.Errorf("span = %+v", got)
+	}
+
+	// An image with no registered text stays blank.
+	unknown := "\x1b[38;2;0;0;99m" + placeholder + "\x1b[39m"
+	if spans := imageTextSpans(unknown, 40, 1, 0, true, nil); len(spans) != 0 {
+		t.Errorf("unregistered image spans = %+v, want none", spans)
+	}
+
+	// A message that placed no emoji images does not pay for the scan.
+	if spans := imageTextSpans(filled, 40, 1, 0, false, nil); spans != nil {
+		t.Errorf("spans without emoji = %+v, want nil", spans)
+	}
+
+	// Cells inside the avatar gutter are skipped on copy anyway.
+	if spans := imageTextSpans(filled, 40, 1, 5, true, nil); len(spans) != 0 {
+		t.Errorf("gutter spans = %+v, want none", spans)
+	}
+}
+
+// A custom emoji drawn as a kitty image copies as its shortcode: the
+// renderer records the token's text form for the image ID, and the wrap
+// pass turns the image cells into a copy span.
+func TestWrapRows_EmojiImageCarriesItsShortcode(t *testing.T) {
+	statusEmojiImages(t)
+	const id = 4242 // 0x1092
+	const shortcode = "cat-roomba"
+	customs := map[string]string{shortcode: "https://example.test/cat.gif"}
+	url, ok := emojiutil.URLForShortcode(shortcode, customs)
+	if !ok {
+		t.Fatal("precondition: custom emoji has no URL")
+	}
+	placeholder := string(imgpkg.PlaceholderRune)
+	placement := "\x1b[38;2;0;16;146m" + placeholder + placeholder + "\x1b[39m"
+	f := newFakePlaceFetcher()
+	f.setPrerendered(emojiutil.EmojiCacheKey(url), goimage.Pt(2, 1), imgpkg.Render{
+		Cells: goimage.Pt(2, 1),
+		ID:    id,
+		Lines: []string{placement},
+	})
+
+	msg := MessageItem{TS: "1.0", UserID: "U1", UserName: "alice", Timestamp: "1:00 PM",
+		Text: "great :" + shortcode + ": idea"}
+	m := New([]MessageItem{msg}, "general")
+	m.SetEmojiContext(EmojiContext{PlaceCtx: emojiutil.PlaceContext{Fetcher: f}, Cells: 2, Customs: customs})
+	r := RenderMessage(msg, 60, m.renderContext(), RenderOptions{Avatar: "AVAV\nAVAV"})
+	w := WrapRows(msg, r, 60, NewWrapStyles(true, false))
+
+	want := ":" + shortcode + ":"
+	for _, sp := range w.ImageText {
+		if sp.Text == want {
+			return
+		}
+	}
+	t.Fatalf("ImageText = %+v, want a span with %q", w.ImageText, want)
 }

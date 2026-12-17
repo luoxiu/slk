@@ -11,6 +11,7 @@ import (
 	"github.com/charmbracelet/x/ansi"
 	"github.com/gammons/slk/internal/bubbles/entrylist"
 	"github.com/gammons/slk/internal/core"
+	emojiutil "github.com/gammons/slk/internal/emoji"
 	"github.com/gammons/slk/internal/ui/imgrender"
 	"github.com/gammons/slk/internal/ui/messages/blockkit"
 	"github.com/gammons/slk/internal/ui/peerstatus"
@@ -48,6 +49,7 @@ type RenderContext struct {
 	UserNames        map[string]string
 	ChannelNames     map[string]string
 	UserGroups       map[string]string
+	Self             SelfMentions // messages mentioning the user are highlighted
 	Emoji            EmojiContext
 	Images           *imgrender.Renderer // non-nil; the pane creates it
 	ImageChannel     string              // the key image fetches and ImageReadyMsg use (P3)
@@ -59,13 +61,19 @@ type RenderContext struct {
 // RenderOptions are the per-pane differences in how a message renders:
 // spec §5.1 items 9, 10 and 15, and plan decision P3.
 type RenderOptions struct {
-	Avatar          string // the author's avatar block; "" for none (always, in thread)
-	IsSelected      bool   // the cursor is on this message (reaction-nav highlight)
-	ReplyAffordance bool   // "[N replies ->]" under a parent (channel pane)
-	EditedMark      bool   // "(edited)" after the timestamp (channel pane)
-	BroadcastLabel  bool   // "↳ replied to a thread" label (channel pane)
-	ImageHits       bool   // record image and file hit rects (both panes)
-	SixelRows       bool   // record sixel rows (channel pane)
+	Avatar string // the author's avatar block; "" for none
+	// AvatarSixel is the avatar as a sixel image, with its placement
+	// key AvatarSixelKey (SixelAvatar). With SixelRows and an Avatar,
+	// the avatar is recorded as a sixel image at its cells and Avatar
+	// becomes its halfblock fallback.
+	AvatarSixel     []byte
+	AvatarSixelKey  string
+	IsSelected      bool // the cursor is on this message (reaction-nav highlight)
+	ReplyAffordance bool // "[N replies ->]" under a parent (channel pane)
+	EditedMark      bool // "(edited)" after the timestamp (channel pane)
+	BroadcastLabel  bool // "↳ replied to a thread" label (channel pane)
+	ImageHits       bool // record image and file hit rects (both panes)
+	SixelRows       bool // record sixel rows (both panes)
 	stats           *entryPerfStats
 
 	// BodyOnly draws only the message body (the draft preview): no
@@ -80,11 +88,28 @@ type RenderedMessage struct {
 	Content      string
 	Header       string // the wrapped author header (with "(edited)"), for SelectedHeader
 	HeaderBudget int
-	Hits         []entrylist.Hit // image and file hits (when ImageHits), then reaction pills
-	SixelRows    map[int]sixelEntry
+	// ContentCol is the blank avatar gutter at the left of Content:
+	// AvatarGutterCols when an avatar was placed, 0 otherwise (a notice,
+	// compact mode, or a message with no avatar). Copied selections
+	// start at this column.
+	ContentCol   int
+	MentionsSelf bool            // someone else's message that mentions the user; WrapRows highlights it
+	Hits         []entrylist.Hit // image and file hits (when ImageHits), Block Kit buttons, then reaction pills
+	SixelRows    []SixelImage
 	// Kitty uploads by source: each pane keeps its own upload order.
 	// BodyFlushes also carries the author-status emoji's upload.
 	BodyFlushes, BlockFlushes, ReactionFlushes, AttachmentFlushes []func(io.Writer) error
+	// EmojiImages counts the emoji placed as images for this message.
+	// WrapRows locates those cells only when it is non-zero.
+	EmojiImages int
+}
+
+// hasEmojiImages reports whether rendering this message placed emoji
+// images: the uploads are collected per source, while avatars upload
+// separately. Only such a message pays for locating image cells when
+// building its copy text.
+func (r RenderedMessage) hasEmojiImages() bool {
+	return r.EmojiImages > 0
 }
 
 // BlockkitContext bundles the blockkit-package dependencies sourced
@@ -93,16 +118,28 @@ type RenderedMessage struct {
 // the image context (e.g., when image_protocol is reconfigured).
 // Warm-path emoji uploads in block text are appended to emojiFlushes.
 func BlockkitContext(msg MessageItem, rc *RenderContext, emojiFlushes *[]func(io.Writer) error) blockkit.Context {
+	return blockkitContext(msg, rc, emojiFlushes, nil)
+}
+
+// BlockkitContextCounting is BlockkitContext also counting the emoji it
+// places in block text, for the message's copy spans.
+func BlockkitContextCounting(msg MessageItem, rc *RenderContext, emojiFlushes *[]func(io.Writer) error, emojiImages *int) blockkit.Context {
+	return blockkitContext(msg, rc, emojiFlushes, emojiImages)
+}
+
+func blockkitContext(msg MessageItem, rc *RenderContext, emojiFlushes *[]func(io.Writer) error, emojiImages *int) blockkit.Context {
 	imgCtx := rc.Images.Context()
 	send := imgCtx.SendMsg
 	textOpts := RenderSlackMarkdownOpts{
 		UserNames:    rc.UserNames,
 		ChannelNames: rc.ChannelNames,
 		UserGroups:   rc.UserGroups,
+		Self:         rc.Self,
 		PlaceCtx:     rc.Emoji.PlaceCtx,
 		EmojiCells:   rc.Emoji.Cells,
 		Customs:      rc.Emoji.Customs,
 		EmojiFlushes: emojiFlushes,
+		EmojiImages:  emojiImages,
 	}
 	return blockkit.Context{
 		Protocol:    imgCtx.Protocol,
@@ -111,9 +148,13 @@ func BlockkitContext(msg MessageItem, rc *RenderContext, emojiFlushes *[]func(io
 		CellPixels:  imgCtx.CellPixels,
 		MaxRows:     imgCtx.MaxRows,
 		MaxCols:     imgCtx.MaxCols,
+		Policy:      imgCtx.Policy,
 		UserNames:   rc.UserNames,
 		MessageTS:   msg.TS,
 		Channel:     rc.ImageChannel,
+		// Tables Block Kit draws in place get the body's code-block
+		// look.
+		RenderCode: renderCodeBlock,
 		// Mention resolution belongs to the host; plain control labels
 		// share its emoji rendering without interpreting mrkdwn.
 		RenderText: func(s string, un map[string]string) string {
@@ -123,6 +164,21 @@ func BlockkitContext(msg MessageItem, rc *RenderContext, emojiFlushes *[]func(io
 		},
 		RenderPlainText: func(s string) string {
 			return renderEmojiWith(s, textOpts)
+		},
+		// Rich text Block Kit draws in place (after a section) renders
+		// as the body does: code blocks styled at the width (WordWrap
+		// would otherwise collapse their spaces) and search matches
+		// highlighted.
+		RenderBody: func(s string, width int) string {
+			opts := textOpts
+			opts.Width = width
+			out := RenderSlackMarkdownWith(s, opts)
+			if len(rc.SearchTerms) > 0 {
+				if hlStart, hlEnd, ok := SearchHighlightSGR(); ok {
+					out = HighlightSearchTerms(out, rc.SearchTerms, hlStart, hlEnd)
+				}
+			}
+			return WordWrap(out, width)
 		},
 		WrapText: WordWrap,
 		SendMsg: func(v any) {
@@ -207,7 +263,9 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		// Reactions on a notice (people do react to "joined the channel"):
 		// the same pills and hit rects as a chat message, left-aligned
 		// under the notice, whose rows start at column 1 (after the border).
-		if block, n, specs := renderReactionPills(msg, rc, opt, noticeWidth, &out); n > 0 {
+		// No sink: the notice branch returns before the shared resolve
+		// pass runs, so notice pills keep the glyph/text path.
+		if block, n, specs := renderReactionPills(msg, rc, opt, noticeWidth, nil, &out); n > 0 {
 			rowBase := lipgloss.Height(out.Content)
 			out.Content += block
 			out.Hits = reactionHits(specs, rowBase, 1)
@@ -216,6 +274,24 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	}
 	avatarStr := opt.Avatar
 	stats := opt.stats
+	// A sixel avatar: blank cells in the text, where the painter draws
+	// the image, and the halfblock avatar as the fallback for a frame
+	// that cuts it. Recorded with the other images, below.
+	var avatarImg *SixelImage
+	if opt.SixelRows && avatarStr != "" && len(opt.AvatarSixel) > 0 {
+		fallback := strings.Split(avatarStr, "\n")
+		cols := lipgloss.Width(fallback[0])
+		blank := lipgloss.NewStyle().Background(styles.Background).Render(strings.Repeat(" ", cols))
+		rows := make([]string, len(fallback))
+		for i := range rows {
+			rows[i] = blank
+		}
+		avatarStr = strings.Join(rows, "\n")
+		// Row 0 and column 1: placeAvatarBeside puts the avatar beside
+		// the first content row, right of the pane's border (col 0).
+		avatarImg = &SixelImage{key: opt.AvatarSixelKey, bytes: opt.AvatarSixel, fallback: fallback,
+			height: len(fallback), width: cols, row: 0, col: 1, margin: true}
+	}
 
 	// If we have an avatar, reserve space on the left for it
 	contentWidth := width - 4
@@ -245,6 +321,17 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		contentColBase += 5
 	}
 
+	// Inline emoji as sixel images: the body text carries markers that
+	// this render resolves into SixelRows at the end. Only the body
+	// uses the sink; the header status emoji keeps the glyph/kitty
+	// path, so its marker cannot end up in the selected-header copy.
+	var inlineSixel *emojiutil.InlineSixel
+	var inlineText map[int]string
+	if opt.SixelRows && !opt.BodyOnly && rc.Images != nil {
+		inlineSixel = emojiutil.NewInlineSixel(rc.Emoji.PlaceCtx, rc.Emoji.Cells, rc.Images.Context().Protocol)
+		inlineText = map[int]string{}
+	}
+
 	// Emoji-image opts pass through the active EmojiContext; when
 	// image mode is off (or PlaceCtx.Fetcher is nil) RenderSlackMarkdownWith
 	// falls through to the legacy glyph/shortcode-text path. Warm-path
@@ -253,10 +340,14 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		UserNames:    rc.UserNames,
 		ChannelNames: rc.ChannelNames,
 		UserGroups:   rc.UserGroups,
+		Self:         rc.Self,
 		PlaceCtx:     rc.Emoji.PlaceCtx,
 		EmojiCells:   rc.Emoji.Cells,
 		Customs:      rc.Emoji.Customs,
 		EmojiFlushes: &out.BodyFlushes,
+		EmojiImages:  &out.EmojiImages,
+		InlineSixel:  inlineSixel,
+		InlineText:   inlineText,
 		Width:        contentWidth,
 	}
 	headerTimestamp := styles.Timestamp.Render(msg.Timestamp)
@@ -269,7 +360,9 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	// The status image's upload joins the body's (bodyOpts.EmojiFlushes):
 	// both panes fire BodyFlushes for visible entries.
 	headerBg := lipgloss.NewStyle().Background(styles.Background)
-	statusEmoji, statusImage := authorStatusEmoji(rc.UserStatuses, msg.UserID, time.Now(), &bodyOpts)
+	statusOpts := bodyOpts
+	statusOpts.InlineSixel = nil
+	statusEmoji, statusImage := authorStatusEmoji(rc.UserStatuses, msg.UserID, time.Now(), &statusOpts)
 	statusSuffix := ""
 	if statusEmoji != "" {
 		statusSuffix = headerBg.Render(" " + statusEmoji)
@@ -286,6 +379,9 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	if opt.EditedMark && msg.IsEdited {
 		editedMark = " " + styles.Timestamp.Render("(edited)")
 	}
+	// Own messages carry a delivery status where the engine reports one
+	// (Matrix bridges; see core.Delivery). Slack leaves it empty.
+	editedMark += DeliveryMark(msg.Delivery)
 	// Wrap before adding the avatar's fixed two-row gutter. Each wrapped
 	// line must restore its own styles after that gutter resets the pen.
 	headerBudget := max(1, min(contentWidth, width-contentColBase))
@@ -298,7 +394,7 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	if !hasBody {
 		bodySrc = ""
 	}
-	startsWithBlockQuote := strings.HasPrefix(bodySrc, "&gt; ") || strings.HasPrefix(bodySrc, "> ")
+	startsWithBlockQuote := strings.HasPrefix(bodySrc, "> ")
 	headerOnSeparateLine := opt.BodyOnly || !rc.Compact || startsWithBlockQuote || !hasBody
 
 	if headerOnSeparateLine && lipgloss.Width(header) > headerBudget {
@@ -364,7 +460,10 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	if stats != nil {
 		bodyT0 = time.Now()
 	}
-	rendered := RenderSlackMarkdownWith(bodySrc, bodyOpts)
+	rendered := RenderSlackMarkdownWith("", bodyOpts)
+	if hasBody {
+		rendered = renderMessageBody(msg, bodyOpts)
+	}
 	if len(rc.SearchTerms) > 0 {
 		// SearchHighlightSGR's close sequence restores the theme bg/fg
 		// after the highlight's reset so plain body text doesn't bleed
@@ -425,11 +524,14 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 
 	// reactionLineCount is the number of rendered reaction rows below the
 	// body / attachments; pillSpecs become absolute hit rects below once
-	// the row layout is known.
-	reactionLine, reactionLineCount, pillSpecs := renderReactionPills(msg, rc, opt, contentWidth, &out)
+	// the row layout is known. The inline sink covers pills too: a custom
+	// reaction's marker is written here and resolved with the body's,
+	// since resolveInlineEmojiSixel runs over the assembled content
+	// (label rows + header + body + attachments + reactions).
+	reactionLine, reactionLineCount, pillSpecs := renderReactionPills(msg, rc, opt, contentWidth, inlineSixel, &out)
 
 	// Pre-attachment row count, so attachment rows can compute their
-	// absolute row index (used as the sixelRows key).
+	// absolute row index (the sixel entry's row).
 	//
 	//   rows 0..: label rows (ephemeral, then thread_broadcast), each optional
 	//   next rows: wrapped author header + editedMark
@@ -448,11 +550,20 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	}
 
 	var attachLineSlices [][]string
-	var imageHits []entrylist.Hit
-	allSixel := map[int]sixelEntry{}
+	var imageHits, buttonHits []entrylist.Hit
+	var allSixel []SixelImage
 
 	// Block Kit blocks render between the body text and file attachments.
-	bkCtx := BlockkitContext(msg, rc, &out.BlockFlushes)
+	bkCtx := BlockkitContextCounting(msg, rc, &out.BlockFlushes, &out.EmojiImages)
+	// Block and legacy-attachment text all passes through RenderText,
+	// so checking each string there keeps the row highlight in step
+	// with the mention styling wherever the mention sits.
+	mentionsSelf := rc.Self.InText(MessageTextSource(msg))
+	renderText := bkCtx.RenderText
+	bkCtx.RenderText = func(s string, un map[string]string) string {
+		mentionsSelf = mentionsSelf || rc.Self.InText(s)
+		return renderText(s, un)
+	}
 	var bkLines []string
 	bkInteractive := false
 	if len(msg.Blocks) > 0 {
@@ -478,9 +589,23 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		out.BlockFlushes = append(out.BlockFlushes, res.Flushes...)
 		if opt.SixelRows {
 			rowOffset := preAttachmentRows + startInBk
-			for k, v := range res.SixelRows {
-				allSixel[rowOffset+k] = sixelEntry{key: v.Key, bytes: v.Bytes, fallback: v.Fallback, height: v.Height, width: v.Width, col: v.Col}
+			allSixel = appendBlockSixel(allSixel, res.SixelRows, rowOffset)
+		}
+		// Only a button slk can press is clickable: one on a message
+		// without the app's bot ID, or a select, stays a drawing. Aux
+		// is the index the press reads back from ButtonActions.
+		for _, ah := range res.ActionHits {
+			idx := ButtonIndex(msg, ah.BlockID, ah.ActionID)
+			if idx < 0 {
+				continue
 			}
+			buttonHits = append(buttonHits, entrylist.Hit{
+				RowStart: preAttachmentRows + startInBk + ah.RowStart,
+				RowEnd:   preAttachmentRows + startInBk + ah.RowEnd,
+				ColStart: contentColBase + ah.ColStart,
+				ColEnd:   contentColBase + ah.ColEnd,
+				Kind:     entrylist.HitButton, Aux: idx,
+			})
 		}
 		// Note: res.Hits is intentionally NOT appended to out.Hits in
 		// v1. App-level click routing (app.go) currently uses image
@@ -532,9 +657,7 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		out.BlockFlushes = append(out.BlockFlushes, res.Flushes...)
 		if opt.SixelRows {
 			rowOffset := preAttachmentRows + startInBk
-			for k, v := range res.SixelRows {
-				allSixel[rowOffset+k] = sixelEntry{key: v.Key, bytes: v.Bytes, fallback: v.Fallback, height: v.Height, width: v.Width, col: v.Col}
-			}
+			allSixel = appendBlockSixel(allSixel, res.SixelRows, rowOffset)
 		}
 		// Note: res.Hits is intentionally NOT appended to out.Hits in
 		// v1. App-level click routing (app.go) currently uses image
@@ -549,6 +672,7 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		hint := styles.Timestamp.Render(InteractiveHint(msg))
 		bkLines = append(bkLines, hint)
 	}
+	out.MentionsSelf = msg.UserID != rc.Self.UserID && mentionsSelf
 	preAttachmentRows += len(bkLines)
 
 	bkBlock := ""
@@ -592,18 +716,62 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 			attT0 = time.Now()
 		}
 		rowCursor := preAttachmentRows
-		for attIdx, att := range msg.Attachments {
-			imgThumbs := make([]imgrender.ThumbSpec, len(att.Thumbs))
-			for i, t := range att.Thumbs {
-				imgThumbs[i] = imgrender.ThumbSpec{URL: t.URL, W: t.W, H: t.H}
+		for attIdx := 0; attIdx < len(msg.Attachments); {
+			// inlineRun builds each block once. A run longer than one
+			// image reuses that slice; a single image reuses its one
+			// block on the RenderBlock path below.
+			blocks := inlineRun(rc.Images, msg.Attachments, attIdx, contentWidth)
+			if len(blocks) > 1 {
+				run := rc.Images.RenderImageRun(blocks, rc.ImageChannel, msg.TS, contentWidth, attIdx)
+				// joinImageLines returns its own slice, so splicing the
+				// half-block fallback here does not rewrite a cached render.
+				lines := run.Lines
+				if !opt.SixelRows {
+					for _, sx := range run.Sixels {
+						blockkit.SpliceSixelFallbacks(lines, map[int]blockkit.SixelEntry{
+							sx.Row: {
+								Key: sx.Key, Bytes: sx.Bytes, Fallback: sx.Fallback,
+								Height: sx.Height, Width: sx.Width, Col: sx.Col,
+							},
+						})
+					}
+				}
+				attachLineSlices = append(attachLineSlices, lines)
+				out.AttachmentFlushes = append(out.AttachmentFlushes, run.Flushes...)
+				if opt.SixelRows {
+					for _, sx := range run.Sixels {
+						allSixel = append(allSixel, SixelImage{
+							row: rowCursor + sx.Row, col: sx.Col,
+							key: sx.Key, bytes: sx.Bytes, fallback: sx.Fallback,
+							height: sx.Height, width: sx.Width,
+						})
+					}
+				}
+				if opt.ImageHits {
+					for _, h := range run.Hits {
+						if h.RowEndInEntry <= h.RowStartInEntry {
+							continue
+						}
+						imageHits = append(imageHits, entrylist.Hit{
+							RowStart: rowCursor + h.RowStartInEntry,
+							RowEnd:   rowCursor + h.RowEndInEntry,
+							ColStart: contentColBase + h.ColStart,
+							ColEnd:   contentColBase + h.ColEnd,
+							Kind:     entrylist.HitImage, Key: h.FileID, Aux: h.AttIdx,
+						})
+					}
+				}
+				rowCursor += run.Height
+				attIdx += len(blocks)
+				continue
 			}
-			res := rc.Images.RenderBlock(imgrender.Block{
-				Kind:   att.Kind,
-				FileID: att.FileID,
-				Name:   att.Name,
-				URL:    att.URL,
-				Thumbs: imgThumbs,
-			}, rc.ImageChannel, msg.TS, contentWidth, rowCursor, attIdx, contentColBase)
+			var block imgrender.Block
+			if len(blocks) == 1 {
+				block = blocks[0]
+			} else {
+				block = attachmentBlock(msg.Attachments[attIdx])
+			}
+			res := rc.Images.RenderBlock(block, rc.ImageChannel, msg.TS, contentWidth, rowCursor, attIdx, contentColBase)
 			if !opt.SixelRows {
 				// Same treatment as the block branches above: a pane
 				// without the sixel pipeline keeps the image visible
@@ -631,9 +799,7 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 			attachLineSlices = append(attachLineSlices, res.Lines)
 			out.AttachmentFlushes = append(out.AttachmentFlushes, res.Flushes...)
 			if opt.SixelRows {
-				for k, v := range convertSixelMap(res.SixelRows) {
-					allSixel[k] = v
-				}
+				allSixel = append(allSixel, convertSixelMap(res.SixelRows)...)
 			}
 			if opt.ImageHits {
 				// Only record hits for actual image-block renders (the
@@ -653,6 +819,7 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 				}
 			}
 			rowCursor += res.Height
+			attIdx++
 		}
 		if stats != nil {
 			stats.attachmentsTotal += time.Since(attT0)
@@ -680,8 +847,9 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	//   + attachmentLineCount (each attachment line is 1 row)
 	//   + 1 if threadLine is present
 	// (placeAvatarBeside does not change row counts.)
-	out.Hits = make([]entrylist.Hit, 0, len(imageHits)+len(pillSpecs))
+	out.Hits = make([]entrylist.Hit, 0, len(imageHits)+len(buttonHits)+len(pillSpecs))
 	out.Hits = append(out.Hits, imageHits...)
+	out.Hits = append(out.Hits, buttonHits...)
 	if len(pillSpecs) > 0 && reactionLineCount > 0 {
 		reactionRowBase := preAttachmentRows + attachmentLineCount
 		if threadLine != "" {
@@ -690,10 +858,17 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		out.Hits = append(out.Hits, reactionHits(pillSpecs, reactionRowBase, contentColBase)...)
 	}
 
+	// Resolve inline emoji while the content is still avatar-free: the
+	// cols are content-relative and the loop below adds contentColBase.
+	if inlineSixel != nil {
+		msgContent, allSixel = resolveInlineEmojiSixel(msgContent, inlineSixel, allSixel, inlineText)
+	}
+
 	// Place avatar next to message content (avatar is side-by-side, no
 	// extra rows; row indices for sixelRows remain valid).
 	if avatarStr != "" {
 		msgContent = placeAvatarBeside(avatarStr, msgContent)
+		out.ContentCol = AvatarGutterCols
 	}
 
 	if len(allSixel) == 0 {
@@ -708,10 +883,12 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 		// this the painter would place the image at the pane's
 		// content-left edge (col 0) instead of its placeholder,
 		// shifting it left under the avatar / border.
-		for k, v := range allSixel {
-			v.col = contentColBase + v.col
-			allSixel[k] = v
+		for i := range allSixel {
+			allSixel[i].col += contentColBase
 		}
+	}
+	if avatarImg != nil {
+		allSixel = append(allSixel, *avatarImg)
 	}
 	// Timestamp substitution may lengthen a header line, but must not
 	// introduce another row after the avatar and hit rects are composed.
@@ -720,6 +897,55 @@ func RenderMessage(msg MessageItem, width int, rc *RenderContext, opt RenderOpti
 	out.HeaderBudget = headerBudget
 	out.SixelRows = allSixel
 	return out
+}
+
+// attachmentBlock is the imgrender view of one file attachment.
+func attachmentBlock(att Attachment) imgrender.Block {
+	thumbs := make([]imgrender.ThumbSpec, len(att.Thumbs))
+	for i, t := range att.Thumbs {
+		thumbs[i] = imgrender.ThumbSpec{URL: t.URL, W: t.W, H: t.H}
+	}
+	return imgrender.Block{
+		Kind: att.Kind, FileID: att.FileID, Name: att.Name, URL: att.URL, Thumbs: thumbs,
+	}
+}
+
+// inlineRun is the consecutive inline images starting at i, each
+// converted once. Nil when atts[i] is not an inline image: the caller
+// renders that attachment with RenderBlock. A slice of one is also
+// rendered with RenderBlock, so a single image keeps its current size.
+// A longer slice shares rows.
+func inlineRun(r *imgrender.Renderer, atts []Attachment, i, width int) []imgrender.Block {
+	if r == nil || i >= len(atts) {
+		return nil
+	}
+	first := attachmentBlock(atts[i])
+	if !r.Inline(first, width) {
+		return nil
+	}
+	blocks := []imgrender.Block{first}
+	for j := i + 1; j < len(atts); j++ {
+		next := attachmentBlock(atts[j])
+		if !r.Inline(next, width) {
+			break
+		}
+		blocks = append(blocks, next)
+	}
+	return blocks
+}
+
+// appendBlockSixel records block-kit sixel placements. rowOffset is the
+// entry row of Lines[0]; each entry's key is a row within those lines
+// and Col is its column within the line.
+func appendBlockSixel(dst []SixelImage, rows map[int]blockkit.SixelEntry, rowOffset int) []SixelImage {
+	for k, v := range rows {
+		dst = append(dst, SixelImage{
+			row: rowOffset + k, col: v.Col,
+			key: v.Key, bytes: v.Bytes, fallback: v.Fallback,
+			height: v.Height, width: v.Width,
+		})
+	}
+	return dst
 }
 
 // maxReplyAvatars caps the repliers drawn on a reply row.

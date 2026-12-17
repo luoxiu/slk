@@ -129,6 +129,7 @@ func resolveUser(client *slackclient.Client, userID string, userNames *userNameS
 				TeamID:      client.TeamID(),
 				UserID:      userID,
 				DisplayName: name,
+				Username:    u.Name,
 				IsBot:       isBot,
 			})
 		}
@@ -242,38 +243,49 @@ func userRequesterFor(router *workspaceRouter, teamID string) func(string) {
 // messageAuthor resolves the display identity for a fetched message.
 // Human messages carry a `user` ID, resolved (and lazily fetched) the
 // usual way. Bot messages (bot_message) have an empty `user` and only a
-// `bot_id` + `username`; those are keyed on the bot_id, use the message's
+// `bot_id` + `username`; those are keyed on core.BotAuthorID, use the message's
 // username for the name, and enqueue a bots.info lookup for the avatar
 // (and a name fallback). The returned userID is what both the cache row
 // and the MessageItem are keyed on so the avatar pipeline can attach.
-func messageAuthor(m slack.Message, userNames *userNameStore, db *cache.DB, router *workspaceRouter) (userID, userName string) {
+// resolver is the workspace the message came from (messageUserResolver),
+// never the active one; nil skips the lookups.
+func messageAuthor(m slack.Message, userNames *userNameStore, db *cache.DB, resolver *userResolver) (userID, userName string) {
 	if m.User != "" {
 		name, ok := resolveUserCached(m.User, userNames, db)
 		if !ok {
 			name = m.User
-			if router != nil {
-				if wctx := router.Active(); wctx != nil && wctx.UserResolver != nil {
-					wctx.UserResolver.Request(m.User)
-				}
-			}
+			resolver.Request(m.User)
+		} else {
+			resolver.CheckFresh(m.User)
 		}
 		return m.User, name
 	}
 	if m.BotID != "" {
 		name := m.Username
 		if name == "" {
-			if cached, ok := resolveUserCached(m.BotID, userNames, db); ok {
+			if cached, ok := resolveUserCached(core.BotAuthorID(m.BotID, m.Username), userNames, db); ok {
 				name = cached
 			} else {
 				name = m.BotID
 			}
 		}
-		if router != nil {
-			if wctx := router.Active(); wctx != nil && wctx.UserResolver != nil {
-				wctx.UserResolver.RequestBot(m.BotID, m.Username)
-			}
-		}
-		return m.BotID, name
+		resolver.RequestBot(m.BotID, m.Username)
+		return core.BotAuthorID(m.BotID, m.Username), name
 	}
 	return m.User, m.User
+}
+
+// userIDHandles returns user ID -> Slack handle for every cached user,
+// across workspaces. The @ picker matches handles as well as display
+// names, and a Grid user's row is stored under the workspace that first
+// cached it, so a per-workspace query would miss members met elsewhere.
+func userIDHandles(db *cache.DB) map[string]string {
+	if db == nil {
+		return nil
+	}
+	handles, err := db.UserIDHandles()
+	if err != nil {
+		return nil
+	}
+	return handles
 }

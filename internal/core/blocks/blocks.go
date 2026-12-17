@@ -20,6 +20,8 @@ func TypeName(b Block) string { return b.blockType() }
 // optionally with a 2-column field grid and/or a single accessory
 // rendered to the right of the body.
 type SectionBlock struct {
+	// BlockID is Slack's block_id. A pressable accessory echoes it.
+	BlockID   string
 	Text      string           // resolved mrkdwn (or plain) text; empty if absent
 	Fields    []string         // each field is mrkdwn; rendered in a 2-col grid
 	Accessory AccessoryElement // nil if absent
@@ -73,6 +75,9 @@ func (ImageBlock) blockType() string { return "image" }
 // ActionsBlock is the Slack `actions` block: a row of interactive
 // elements. We render them as muted, non-interactive labels.
 type ActionsBlock struct {
+	// BlockID is Slack's block_id. A pressed button echoes it, so it
+	// identifies the block the action came from.
+	BlockID  string
 	Elements []ActionElement
 }
 
@@ -87,6 +92,21 @@ type UnknownBlock struct {
 }
 
 func (b UnknownBlock) blockType() string { return b.Type }
+
+// TableBlock is the Slack `table` block, which Slack also produces
+// when a `markdown` block contains a Markdown table. Rows holds each
+// cell's plain text, row 0 being the header; Align holds each column's
+// "left" / "center" / "right" (missing or "" means left). When it is
+// in the message's leading run of rich_text and table blocks, it
+// renders, like RichTextBlock, through the host body, keeping its place
+// among the rich_text; otherwise blockkit.Render draws it in place (see
+// blockkit.BodyBlocks).
+type TableBlock struct {
+	Rows  [][]string
+	Align []string
+}
+
+func (TableBlock) blockType() string { return "table" }
 
 // RichTextBlock is the Slack `rich_text` block: an ordered list of
 // rich_text_section / rich_text_list / rich_text_preformatted /
@@ -108,6 +128,28 @@ type RichTextBlock struct {
 }
 
 func (RichTextBlock) blockType() string { return "rich_text" }
+
+// InputBlock is the Slack `input` block of an app view (a form field).
+// slk cannot fill in forms yet, so it draws the field read-only: its
+// label, the current value or placeholder, and the hint.
+type InputBlock struct {
+	BlockID string
+	// Label is the field's plain-text label.
+	Label string
+	// Hint is the optional help line under the field.
+	Hint string
+	// Placeholder is what the app shows in an empty field.
+	Placeholder string
+	// Value is the field's initial value, when the view carries one.
+	Value string
+	// ElementKind is the Slack element type ("plain_text_input",
+	// "static_select", ...).
+	ElementKind string
+	Optional    bool
+	Multiline   bool
+}
+
+func (InputBlock) blockType() string { return "input" }
 
 // AccessoryElement is one of the supported section-accessory element
 // kinds. The set is intentionally narrow: image accessories render via
@@ -134,6 +176,13 @@ func (ImageAccessory) accessoryKind() string { return "image" }
 type LabelAccessory struct {
 	Kind  string
 	Label string // best-effort human label (button text, placeholder, current value)
+	// A button accessory carries the same interaction identity as an
+	// actions-block button; other kinds leave these empty.
+	ActionID string
+	Value    string
+	URL      string
+	Style    string
+	Confirm  *ActionConfirm
 }
 
 func (LabelAccessory) accessoryKind() string { return "label" }
@@ -143,6 +192,19 @@ func (LabelAccessory) accessoryKind() string { return "label" }
 type ActionElement struct {
 	Kind  string
 	Label string
+	// ActionID identifies the element in an interaction; it is echoed
+	// with the block's ID when the element is pressed.
+	ActionID string
+	// Value is the button's value, echoed on press.
+	Value string
+	// URL makes a button a link: pressing it opens the URL instead of
+	// reporting an action to the app.
+	URL string
+	// Style is Slack's button style ("primary", "danger"), empty for the
+	// default style.
+	Style string
+	// Confirm is the button's confirmation step, nil when it has none.
+	Confirm *ActionConfirm
 }
 
 // LegacyAttachment is one entry in Slack's legacy `attachments` array.

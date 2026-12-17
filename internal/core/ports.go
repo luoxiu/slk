@@ -9,6 +9,7 @@ import (
 	"context"
 	"image"
 	"io/fs"
+	"time"
 
 	"github.com/gammons/slk/internal/core/blocks"
 	"github.com/gammons/slk/internal/ids"
@@ -54,12 +55,18 @@ type InteractionService interface {
 	// posting app's bot ID.
 	PressAttachmentAction(channelID ids.ChannelID, messageTS ids.MessageTS,
 		attachmentID int, callbackID, serviceID string, action blocks.LegacyAction, ephemeral bool) error
+
+	// PressBlockAction presses a Block Kit button on a message
+	// (blocks.actions) in workspace teamID. serviceID is the posting app's
+	// bot ID. The app usually answers by editing the message.
+	PressBlockAction(teamID string, channelID ids.ChannelID, messageTS ids.MessageTS, serviceID, blockID string, action blocks.ActionElement) error
 }
 
-// CommandService runs Slack slash commands. Run is blocking (callers run
-// it from a tea.Cmd). What a command produces arrives over the WebSocket,
-// so only the error comes back: *CommandError when Slack refuses the
-// command, any other error for a transport failure.
+// CommandService runs Slack slash commands and exposes the workspace's
+// command list for completion. Run is blocking (callers run it from a
+// tea.Cmd). What a command produces arrives over the WebSocket, so only
+// the error comes back: *CommandError when Slack refuses the command,
+// any other error for a transport failure. List does not block.
 //
 // Build one with NewCommandService.
 type CommandService interface {
@@ -69,6 +76,41 @@ type CommandService interface {
 	// threadTS's thread when threadTS is set.
 	// args is wire-form text (<@U…>, <#C…|name>); "" for none.
 	Run(teamID string, channelID ids.ChannelID, threadTS ids.ThreadTS, command, args string) error
+
+	// List returns the active workspace's slash commands, the slice
+	// published at connect. It does not block and it does not copy:
+	// callers must not mutate the result. Nil before the fetch lands
+	// or when the fetch failed.
+	List() []SlashCommand
+}
+
+// DraftService syncs composer drafts with Slack's own (drafts.*). Every
+// method is blocking; callers run it from a tea.Cmd. teamID / key.TeamID
+// names the workspace, which need not be the active one.
+//
+// Build one with NewDraftService.
+type DraftService interface {
+	// Load lists the workspace's active drafts.
+	Load(teamID string) ([]Draft, error)
+	// Save makes text (wire form) the conversation's draft. edited is
+	// when the text was last changed. ErrDraftHandsOff when the
+	// conversation's draft is one slk won't overwrite. current, checked
+	// under the engine's per-conversation lock before any API call, is
+	// an escape hatch for a save built before a send, delete or schedule
+	// for the same conversation: when current reports false the call
+	// makes no API call and answers ErrDraftStale. nil means always
+	// current (the quit flush passes nil).
+	Save(key DraftKey, text string, edited time.Time, current func() bool) (DraftSaveResult, error)
+	// Discard deletes the conversation's draft, if slk knows of one.
+	Discard(key DraftKey) error
+	// Delete deletes one draft by id (the Drafts list).
+	Delete(teamID, draftID string) error
+	// Schedule queues text (wire form) separately from the attached draft.
+	// It returns a confirmed schedule or an error; do not retry an uncertain outcome.
+	Schedule(key DraftKey, text string, at time.Time, broadcast bool) (Draft, error)
+	// CleanScheduledDraft rechecks the attached autosave before discarding it.
+	// It returns any newer writable draft that was left untouched.
+	CleanScheduledDraft(key DraftKey, cleanup DraftCleanup) (Draft, error)
 }
 
 // ThreadService is the App's interface to Slack's thread surfaces:
@@ -245,6 +287,14 @@ type ChannelService interface {
 	// ChannelSelectedMsg's tiered render policy.
 	ReadCache(channelID ids.ChannelID) []MessageItem
 
+	// ReadCacheRange returns the local-cache snapshot of channelID's
+	// messages with oldestTS <= ts <= newestTS (an empty newestTS has
+	// no upper bound), oldest first, or nil. Unlike ReadCache it is not
+	// the most recent page, so a pane can be reloaded across exactly
+	// the history it has loaded (used when a suppression rule is
+	// removed). It enriches every row, so call it from a Cmd.
+	ReadCacheRange(channelID ids.ChannelID, oldestTS, newestTS ids.MessageTS) []MessageItem
+
 	// SyncedAt returns the unix-seconds timestamp of the channel's
 	// last authoritative cache-from-network sync, or 0 if never
 	// synced. Used by ChannelSelectedMsg's tiered render policy to
@@ -297,11 +347,33 @@ type ChannelService interface {
 	// before this existed.
 	SearchRemote(query string) []ChannelFinderItem
 
+	// SearchUsers asks the server which people match query, including
+	// ones this client has never resolved, and blocks until it answers.
+	// currentChannel is the conversation on screen and topUsers the
+	// people the user talks to, most recent first; both are ranking
+	// hints and may be empty. Callers run it from a Cmd, debounced —
+	// see App.scheduleUserSearch. Nil (no client, a failed request, an
+	// engine with no such search) leaves the picker on its local list.
+	SearchUsers(query, currentChannel string, topUsers []string) []UserMatch
+
 	// MessagingCapability probes whether channelID can be sent a
 	// message at all. Returns a Cmd whose resolved Msg is
 	// ChannelMessagingCapabilityMsg. Costs a round trip, so only call
 	// it for a channel already known to be an app/bot DM.
 	MessagingCapability(channelID ids.ChannelID) Cmd
+
+	// SetStarred stars or un-stars channelID's conversation in teamID's
+	// workspace (stars.add / stars.remove). The team is the one the
+	// user was LOOKING at when the request was made, not whichever the
+	// backend holds active by the time the command runs. Returns a Cmd
+	// whose resolved Msg is ChannelStarSetMsg; the requesting path
+	// applies the sidebar move optimistically and reverts on the error.
+	SetStarred(teamID ids.TeamID, channelID ids.ChannelID, starred bool) Cmd
+
+	// Info fetches channelID's details in workspace teamID (the one the
+	// user is looking at). Blocking; callers run it from a tea.Cmd with
+	// a bounded context.
+	Info(ctx context.Context, teamID ids.TeamID, channelID ids.ChannelID) (ChannelInfo, error)
 }
 
 // SearchService runs message searches. SearchChannel queries the local
@@ -354,7 +426,7 @@ type DesktopService interface {
 
 	// ReportStatus mirrors the unread state onto the user's configured
 	// status command, if any.
-	ReportStatus(unread, otherUnread int, workspace, title string)
+	ReportStatus(unread, otherUnread, mentions int, workspace, title string)
 }
 
 // EditorService runs the user's external editor over a compose draft,
@@ -380,6 +452,14 @@ type PresenceService interface {
 	// for PresenceSnooze.
 	SetStatus(action PresenceAction, snoozeMinutes int)
 
+	// SetCustomStatus sets the user's own status text and emoji on the
+	// active workspace; expiration is Unix seconds, 0 for no expiry.
+	SetCustomStatus(text, emoji string, expiration int64)
+
+	// RecentStatuses fetches the user's recent statuses in workspace
+	// teamID, newest first. Blocking; call it from a tea.Cmd.
+	RecentStatuses(teamID string) ([]RecentStatus, error)
+
 	// SendTyping broadcasts a typing indicator for channelID. Called off
 	// the Update goroutine.
 	SendTyping(channelID string)
@@ -393,6 +473,17 @@ type SettingsService interface {
 	// changes before the UI shows a switch. ThemeScopeGlobal ignores it.
 	SaveTheme(teamID, name string, scope ThemeScope)
 	SaveSidebarWidth(width int)
+}
+
+// SuppressionService holds the rules that hide authors' messages
+// (see SuppressRule), per workspace. Rules is a local read, called
+// whenever a pane takes messages. Add and Remove persist the change
+// (config.toml) and make it effective for notifications and unread
+// marking; on error nothing changed.
+type SuppressionService interface {
+	Rules(teamID string) *Suppression
+	Add(teamID string, rule SuppressRule) error
+	Remove(teamID string, rule SuppressRule) error
 }
 
 // UnreadService reads the unread state the sidebar and workspace rail
@@ -440,6 +531,18 @@ type AvatarService interface {
 	ReplyAvatar(userID string) string
 }
 
+// SixelAvatarService is an AvatarService that can also hand out an
+// avatar as a sixel image, on a terminal that draws sixel. Optional:
+// the App checks for it, and without it avatars stay half-block there.
+type SixelAvatarService interface {
+	AvatarService
+	// SixelAvatar returns userID's avatar as sixel bytes and the key
+	// that identifies them to the painter, or ok false while it isn't
+	// available. Avatar keeps returning the half-block form, which the
+	// panes draw where the sixel image cannot be (a pane edge cuts it).
+	SixelAvatar(userID string) (key string, bytes []byte, ok bool)
+}
+
 // ImageFetcher downloads and caches remote images for inline rendering
 // and keeps pre-encoded renders of them. *image.Fetcher implements it.
 //
@@ -457,4 +560,10 @@ type ImageFetcher interface {
 	Prerendered(key string, cellTarget image.Point, proto imgpkg.Protocol) (imgpkg.Render, bool)
 	ConfigurePrerender(proto imgpkg.Protocol)
 	ConfigurePrerenderKitty(kr *imgpkg.KittyRenderer)
+	// InvalidatePrerender drops the prerendered encoded-image cache.
+	// The cache is keyed by (key, cellTarget, proto), so a cell-size
+	// change in pixels leaves entries whose encoded bytes no longer
+	// match their cell footprint; the host calls this when it
+	// re-points the image encoders (CellMetricsChangedMsg's handler).
+	InvalidatePrerender()
 }

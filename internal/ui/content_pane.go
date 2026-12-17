@@ -24,6 +24,7 @@ type contentPane interface {
 	HitTestImage(row, col int) (ts string, attIdx int, ok bool)
 	HitTestFile(row, col int) (ts string, attIdx int, ok bool)
 	HitTestLink(row, col int) (url string, ok bool)
+	HitTestButton(row, col int) (msg messages.MessageItem, idx int, ok bool)
 	BeginSelectionAt(y, x int)
 	ExtendSelectionAt(y, x int)
 	EndSelection() (string, bool)
@@ -70,6 +71,23 @@ func (a *App) focusedContentPane() (contentPane, string, bool) {
 		return a.threadPanel, a.threadPanel.ChannelID(), true
 	}
 	return nil, "", false
+}
+
+// channelPaneBehindList reports whether the focused messages panel shows
+// a list view (Activity, Threads, Drafts) drawn over the channel pane.
+// focusedContentPane still returns the channel pane then, and its
+// selection is a message the user cannot see: keys that act on the
+// selected message (b, B) must refuse it. A focused thread pane is on
+// screen beside such a list, so it is not covered.
+func (a *App) channelPaneBehindList() bool {
+	if a.focusedPanel != PanelMessages {
+		return false
+	}
+	switch a.view {
+	case ViewActivity, ViewThreads, ViewDrafts:
+		return true
+	}
+	return false
 }
 
 // selectedThreadTS is the thread the selected message belongs to, for a

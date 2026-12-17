@@ -2,14 +2,18 @@ package ui
 
 import (
 	"errors"
+	"strings"
 	"testing"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
+	"github.com/charmbracelet/x/ansi"
 
 	"github.com/gammons/slk/internal/core"
 	"github.com/gammons/slk/internal/ids"
+	"github.com/gammons/slk/internal/slackurl"
 	"github.com/gammons/slk/internal/ui/messages"
+	"github.com/gammons/slk/internal/ui/wintree"
 )
 
 func linkTestApp(t *testing.T) (*App, *string) {
@@ -66,6 +70,26 @@ func TestOpenLink_ForeignWorkspace_OpensBrowser(t *testing.T) {
 	drainCmd(cmd)
 	if *opened != url {
 		t.Errorf("browser opened %q, want %q", *opened, url)
+	}
+}
+
+func TestOpenLink_ConfiguredPermalinkDomainAlias_NavigatesInApp(t *testing.T) {
+	app, opened := linkTestApp(t)
+	app.Update(WorkspaceReadyMsg{TeamID: "T1", PermalinkDomains: []string{"legacy"}})
+
+	_, cmd := app.Update(OpenLinkMsg{URL: "https://legacy.slack.com/archives/C054JFCBN69/p1779284733270139"})
+	msgs := drainCmd(cmd)
+	if len(msgs) != 1 {
+		t.Fatalf("got %#v, want one ChannelSelectedMsg", msgs)
+	}
+	if _, ok := msgs[0].(ChannelSelectedMsg); !ok {
+		t.Fatalf("got %#v, want ChannelSelectedMsg", msgs[0])
+	}
+	if *opened != "" {
+		t.Errorf("browser opened %q", *opened)
+	}
+	if !app.linkOpensInApp("https://legacy.slack.com/archives/C054JFCBN69/p1779284733270139") {
+		t.Error("link picker would not mark alias link as in-app")
 	}
 }
 
@@ -353,12 +377,28 @@ func TestOpenLink_ActiveChannel_RevealsSource(t *testing.T) {
 		app.threadVisible = true
 		if fromThreads {
 			app.view = ViewThreads
-			app.sidebar.SetThreadsActive(true)
+			app.sidebar.SetThreadsActive()
 		}
 		app.messagepane.SetMessages([]messages.MessageItem{{TS: "1779284733.270139", Text: "source"}})
 		app.Update(OpenLinkMsg{URL: "https://myteam.slack.com/archives/C054JFCBN69/p1779284733270139"})
 		if app.view != ViewChannels || app.focusedPanel != PanelMessages {
 			t.Fatalf("fromThreads=%v: view=%v focus=%v", fromThreads, app.view, app.focusedPanel)
+		}
+	}
+}
+
+func TestOpenLink_ActiveChannel_FromActivity_UnmarksActivity(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C054JFCBN69"
+	app.view = ViewActivity
+	app.sidebar.SetActivityActive()
+	app.messagepane.SetMessages([]messages.MessageItem{{TS: "1779284733.270139", Text: "source"}})
+
+	app.Update(OpenLinkMsg{URL: "https://myteam.slack.com/archives/C054JFCBN69/p1779284733270139"})
+
+	for _, line := range strings.Split(ansi.Strip(app.sidebar.View(20, 30)), "\n") {
+		if strings.Contains(line, "Activity") && strings.Contains(line, "▌") {
+			t.Fatalf("Activity row still marked after jumping back to the channel: %q", line)
 		}
 	}
 }
@@ -538,5 +578,311 @@ func TestCompletePendingNav_OffBufferTriggersFetchAround(t *testing.T) {
 	}
 	if app.pendingLinkNav != nil {
 		t.Fatal("pendingLinkNav not cleared")
+	}
+}
+
+// A permalink can name a thread reply without ?thread_ts=, but channel
+// history never contains replies. The cached thread parent opens the
+// thread instead of reporting the message missing.
+func TestMessagesAroundLoaded_LinkJumpToReplyOpensThread(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C0FAKE12345"
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "1795758938.692249"
+	_, cmd := app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "1795758938.692249",
+		ThreadTS:  "1795720872.104439",
+		Messages:  []messages.MessageItem{{TS: "1795758877.710699", Text: "adjacent"}},
+	})
+	drainCmd(cmd)
+	if !app.threadVisible || app.threadPanel.ThreadTS() != "1795720872.104439" {
+		t.Fatalf("threadVisible=%v threadTS=%q, want the reply's thread open",
+			app.threadVisible, app.threadPanel.ThreadTS())
+	}
+	if app.permalinkAroundChannel != "" || app.permalinkAroundTS != "" {
+		t.Errorf("permalinkAround marker = %q/%q, want cleared", app.permalinkAroundChannel, app.permalinkAroundTS)
+	}
+}
+
+// A `/` jump is not a permalink jump. While a permalink fetch is
+// pending it must still replace that pending marker, or its result is
+// dropped as a replaced permalink fetch and the match never opens.
+func TestMessagesAroundLoaded_SearchJumpAfterPermalinkApplies(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C0FAKE12345"
+	app.messagepane.SetMessages([]messages.MessageItem{{TS: "1.0", Text: "old"}})
+	app.search = &activeSearch{query: "needle", matches: []string{"9.0"}, idx: 0}
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "5.0"
+	setChannelFetchAroundForTest(app, func(ids.ChannelID, ids.MessageTS) core.Msg { return nil })
+
+	if cmd := app.jumpToCurrentMatch(); cmd != nil {
+		_ = cmd()
+	}
+	if app.permalinkAroundChannel != "" || app.permalinkAroundTS != "" {
+		t.Fatalf("search jump left the permalink marker %q/%q", app.permalinkAroundChannel, app.permalinkAroundTS)
+	}
+
+	app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "9.0",
+		Messages:  []messages.MessageItem{{TS: "9.0", Text: "match"}},
+	})
+	sel, ok := app.messagepane.SelectedMessage()
+	if !ok || sel.TS != "9.0" {
+		t.Fatalf("selected = %+v, want the search match", sel)
+	}
+}
+
+// While a newer jump is still resolving it has no around-fetch marker
+// yet; a late result for the jump it replaced must not touch the pane.
+func TestMessagesAroundLoaded_StaleFetchWhileJumpPendingDropped(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C0FAKE12345"
+	app.messagepane.SetMessages([]messages.MessageItem{{TS: "1.0", Text: "kept"}})
+	app.pendingLinkNav = &pendingLinkNav{Location: Location{
+		ChannelID: "C0FAKE12345",
+		MessageTS: "1795759999.000000",
+	}}
+
+	_, cmd := app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "1795758938.692249",
+		ThreadTS:  "1795720872.104439",
+		Messages:  []messages.MessageItem{{TS: "1795758877.710699", Text: "jump A window"}},
+	})
+	drainCmd(cmd)
+
+	if app.threadVisible {
+		t.Fatalf("a replaced jump opened thread %q", app.threadPanel.ThreadTS())
+	}
+	sel, _ := app.messagepane.SelectedMessage()
+	if sel.Text != "kept" {
+		t.Fatalf("a replaced jump's result replaced the pane buffer with %q", sel.Text)
+	}
+	if app.pendingLinkNav == nil || string(app.pendingLinkNav.MessageTS) != "1795759999.000000" {
+		t.Fatalf("pendingLinkNav = %+v, want the newer target kept", app.pendingLinkNav)
+	}
+}
+
+// A `/` jump to an already-loaded match must cancel a cached-reply
+// permalink fetch still in flight: its late result must not open the
+// old reply's thread or move the selection.
+func TestSearchJumpCancelsPendingReplyFetch(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C0FAKE12345"
+	app.messagepane.SetMessages([]messages.MessageItem{
+		{TS: "9.0", Text: "match"},
+		{TS: "1.0", Text: "old"},
+	})
+	app.search = &activeSearch{query: "needle", matches: []string{"9.0"}, idx: 0}
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "5.0"
+	app.aroundSeq = 7
+
+	if cmd := app.jumpToCurrentMatch(); cmd != nil {
+		t.Fatal("an already-loaded match returned a fetch command")
+	}
+
+	// The old reply fetch answers late with its original sequence.
+	app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "5.0",
+		ThreadTS:  "4.0",
+		Seq:       7,
+		Messages:  []messages.MessageItem{{TS: "1.0", Text: "old"}},
+	})
+	if app.threadVisible {
+		t.Fatalf("cancelled reply fetch opened thread %q", app.threadPanel.ThreadTS())
+	}
+	sel, _ := app.messagepane.SelectedMessage()
+	if sel.TS != "9.0" {
+		t.Fatalf("selected = %q, want the search match", sel.TS)
+	}
+}
+
+// Opening another thread while a reply permalink's around-fetch runs
+// cancels that fetch: its late result must not replace the newer thread.
+func TestThreadOpenCancelsPendingReplyFetch(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C0FAKE12345"
+	app.setThreadFetcherForTest(func(ids.ChannelID, ids.ThreadTS) core.Msg { return nil })
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "5.0"
+	app.aroundSeq = 7
+
+	app.openThreadPanel(messages.MessageItem{TS: "2.0", ThreadTS: "2.0", ReplyCount: 1, Text: "newer"}, "C0FAKE12345", "2.0")
+	if got := app.threadPanel.ThreadTS(); got != "2.0" {
+		t.Fatalf("thread TS = %q, want the user-opened thread 2.0", got)
+	}
+
+	// The old reply fetch answers with its original sequence.
+	app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "5.0",
+		ThreadTS:  "4.0",
+		Seq:       7,
+		Messages:  []messages.MessageItem{{TS: "1.0", Text: "old"}},
+	})
+	if got := app.threadPanel.ThreadTS(); got != "2.0" {
+		t.Fatalf("cancelled reply fetch replaced the newer thread with %q", got)
+	}
+}
+
+// Leaving and returning to the channel while a reply permalink fetch
+// runs cancels that fetch: its late result must not open the old reply
+// and take focus from the user's new position.
+func TestChannelSelectionCancelsPendingReplyFetch(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C0FAKE12345"
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "5.0"
+	app.aroundSeq = 7
+
+	app.Update(ChannelSelectedMsg{ID: "C2", Name: "other", Type: "channel", TeamID: "T1"})
+	app.Update(ChannelSelectedMsg{ID: "C0FAKE12345", Name: "general", Type: "channel", TeamID: "T1"})
+
+	app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "5.0",
+		ThreadTS:  "4.0",
+		Seq:       7,
+		Messages:  []messages.MessageItem{{TS: "1.0", Text: "old"}},
+	})
+	if app.threadVisible {
+		t.Fatalf("an old jump opened thread %q after the user changed channels", app.threadPanel.ThreadTS())
+	}
+}
+
+// Focusing another split window, even one showing the same channel,
+// swaps the pane an in-flight reply fetch would write. The late result
+// must not open the old reply's thread over the newly focused window.
+func TestFocusWindowCancelsPendingReplyFetch(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.width, app.height = 200, 50
+	app.Update(ChannelSelectedMsg{ID: "C0FAKE12345", Name: "general", Type: "channel", TeamID: "T1"})
+	first := app.focusedWin
+	if cmd := app.splitWindow(wintree.SplitSideBySide); cmd != nil {
+		t.Fatal("split failed")
+	}
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "5.0"
+	app.aroundSeq = 7
+
+	app.focusWindow(first)
+
+	app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "5.0",
+		ThreadTS:  "4.0",
+		Seq:       7,
+		Messages:  []messages.MessageItem{{TS: "1.0", Text: "old"}},
+	})
+	if app.threadVisible {
+		t.Fatalf("an old jump opened thread %q after the user focused another window", app.threadPanel.ThreadTS())
+	}
+}
+
+// Splitting focuses a new pane on the same channel. A reply fetch still
+// in flight must not open its thread in that new pane.
+func TestSplitWindowCancelsPendingReplyFetch(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.width, app.height = 200, 50
+	app.Update(ChannelSelectedMsg{ID: "C0FAKE12345", Name: "general", Type: "channel", TeamID: "T1"})
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "5.0"
+	app.aroundSeq = 7
+
+	if cmd := app.splitWindow(wintree.SplitSideBySide); cmd != nil {
+		t.Fatal("split failed")
+	}
+
+	app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "5.0",
+		ThreadTS:  "4.0",
+		Seq:       7,
+		Messages:  []messages.MessageItem{{TS: "1.0", Text: "old"}},
+	})
+	if app.threadVisible {
+		t.Fatalf("an old jump opened thread %q in the new window", app.threadPanel.ThreadTS())
+	}
+}
+
+// Two reply jumps in one channel: a late result for the first must not
+// replace the second's window or open the first target's thread.
+func TestMessagesAroundLoaded_ReplacedJumpDropped(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.activeChannelID = "C0FAKE12345"
+	app.messagepane.SetMessages([]messages.MessageItem{{TS: "1779284700.000100", Text: "kept"}})
+	// The newer jump is the one waiting.
+	app.permalinkAroundChannel = "C0FAKE12345"
+	app.permalinkAroundTS = "1795759999.000000"
+
+	// The replaced jump's result arrives late.
+	_, cmd := app.Update(MessagesAroundLoadedMsg{
+		ChannelID: "C0FAKE12345",
+		TargetTS:  "1795758938.692249",
+		ThreadTS:  "1795720872.104439",
+		Messages:  []messages.MessageItem{{TS: "1795758877.710699", Text: "jump A window"}},
+	})
+	drainCmd(cmd)
+
+	if app.threadVisible {
+		t.Fatalf("late result for a replaced jump opened thread %q", app.threadPanel.ThreadTS())
+	}
+	sel, _ := app.messagepane.SelectedMessage()
+	if sel.Text != "kept" {
+		t.Fatalf("replaced jump replaced the pane buffer with %q", sel.Text)
+	}
+	if app.permalinkAroundChannel != "C0FAKE12345" || app.permalinkAroundTS != "1795759999.000000" {
+		t.Fatalf("pending jump = %q/%q, want the newer target", app.permalinkAroundChannel, app.permalinkAroundTS)
+	}
+}
+
+// The grid's org domain also names conversations the member workspace
+// cannot see, such as an org-owned DM. Those must still switch to the
+// org workspace, which can open them, instead of failing in the member.
+func TestTeamForPermalink_GridOrgDomain_OrgOnlyChannelSwitchesToOrg(t *testing.T) {
+	app, _ := linkTestApp(t)
+	app.Update(WorkspaceReadyMsg{TeamID: "T1", EnterpriseID: "E1", GridMember: true})
+	app.Update(WorkspaceReadyMsg{TeamID: "TORG", Domain: "grid.enterprise", EnterpriseID: "E1"})
+	pl := slackurl.Permalink{Subdomain: "grid.enterprise", ChannelID: "DORGONLY"}
+	if got, ok := app.teamForPermalink(pl); !ok || got != "TORG" {
+		t.Fatalf("teamForPermalink = %q, %v; want the org workspace TORG for a channel the member does not know", got, ok)
+	}
+}
+
+// On an Enterprise Grid every workspace's links carry the org's domain,
+// so a link clicked in a member workspace names a domain that belongs to
+// the org workspace. The channel lives in the member workspace the user
+// is reading, so the click must stay there instead of switching to the
+// org (where the channel is unknown) or opening a browser.
+func TestOpenLink_GridOrgDomain_StaysInMemberWorkspace(t *testing.T) {
+	app, opened := linkTestApp(t)
+	app.Update(WorkspaceReadyMsg{TeamID: "T1", EnterpriseID: "E1", GridMember: true})
+	app.Update(WorkspaceReadyMsg{TeamID: "TORG", Domain: "grid.enterprise", EnterpriseID: "E1"})
+	if got, ok := app.teamForPermalink(slackurl.Permalink{Subdomain: "grid.enterprise", ChannelID: "C054JFCBN69"}); !ok || got != "T1" {
+		t.Fatalf("teamForPermalink = %q, %v; want the active member workspace T1", got, ok)
+	}
+
+	url := "https://grid.enterprise.slack.com/archives/C054JFCBN69/p1779284733270139"
+	_, cmd := app.Update(OpenLinkMsg{URL: url})
+	msgs := drainCmd(cmd)
+	var sel *ChannelSelectedMsg
+	for _, m := range msgs {
+		if cs, ok := m.(ChannelSelectedMsg); ok {
+			sel = &cs
+		}
+	}
+	if sel == nil {
+		t.Fatalf("no ChannelSelectedMsg in %#v", msgs)
+	}
+	if sel.ID != "C054JFCBN69" || sel.TeamID != "T1" {
+		t.Errorf("ChannelSelectedMsg = %+v, want the channel in the active workspace", sel)
+	}
+	if *opened != "" {
+		t.Errorf("browser opened %q", *opened)
 	}
 }

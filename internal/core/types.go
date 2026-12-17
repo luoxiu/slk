@@ -35,6 +35,10 @@ type MessageItem struct {
 	Reactions   []ReactionItem
 	Attachments []Attachment
 	IsEdited    bool
+	// Delivery is how far one of the user's own messages has got, on
+	// services that report it (bridged networks such as Signal). The
+	// zero value shows nothing.
+	Delivery Delivery
 	// Subtype mirrors Slack's `subtype` field on a message event.
 	// We act on "thread_broadcast" (a thread reply that was also sent to
 	// the channel), to render a label above it, and on "me_message" (a
@@ -55,8 +59,9 @@ type MessageItem struct {
 	// read-marking target; Slack does not return it from history.
 	Ephemeral bool
 
-	// BotID is the Slack bot_id of the app that posted the message. Set for
-	// ephemerals; sent as service_id when one of their buttons is pressed.
+	// BotID is the Slack bot_id of the app that posted the message, empty
+	// for a person's message. Sent as service_id when one of its buttons
+	// is pressed.
 	BotID string
 
 	// HuddleRoom is the room object of a huddle_thread message (nil
@@ -76,6 +81,37 @@ func (m *MessageItem) ApplyChange(c MessageItem) {
 	m.Blocks = c.Blocks
 	m.LegacyAttachments = c.LegacyAttachments
 	m.Attachments = c.Attachments
+}
+
+// Delivery is the progress of an own message toward its recipients.
+type Delivery uint8
+
+const (
+	DeliveryNone      Delivery = iota // not reported: no indicator
+	DeliverySent                      // accepted by the server
+	DeliveryDelivered                 // reached a recipient's device
+	DeliveryRead                      // a recipient has read it
+	DeliveryFailed                    // the service rejected it
+)
+
+// Update is d after a status report of next. Reports normally only
+// advance a message, but a bridge may report failure after "sent" (or
+// success after a retry), so they replace d — except that nothing
+// undoes a read, which reports for earlier stages can arrive after.
+func (d Delivery) Update(next Delivery) Delivery {
+	if d == DeliveryRead || next == DeliveryNone {
+		return d
+	}
+	return next
+}
+
+// Read is d once a recipient has read past the message. A message with
+// no status, or one that failed, is unaffected.
+func (d Delivery) Read() Delivery {
+	if d == DeliverySent || d == DeliveryDelivered {
+		return DeliveryRead
+	}
+	return d
 }
 
 // Attachment represents a file or image attached to a message.
@@ -114,6 +150,15 @@ type ReactionItem struct {
 	Count      int
 	HasReacted bool     // whether the current user has reacted with this emoji
 	UserIDs    []string // user IDs who reacted with this emoji
+}
+
+// UserMatch is one person a server-side user search returned, for the
+// new-message picker. Username is the Slack handle without the "@".
+type UserMatch struct {
+	ID          string
+	DisplayName string
+	Username    string
+	IsExternal  bool
 }
 
 // ChannelFinderItem represents a searchable channel/DM entry.
@@ -171,6 +216,8 @@ const (
 	PresenceSetWFH      // custom status preset: "Working from home"
 	PresenceSetVacation // custom status preset: "On vacation"
 	PresenceClearStatus // clears the profile status text/emoji; leaves presence/DND alone
+	PresenceSetCustom   // opens the status dialog; the status itself goes through SetCustomStatus
+	PresenceSetRecent   // re-applies a recent status from Slack's list; goes through SetCustomStatus
 )
 
 // ThemeScope identifies whether a theme selection should be saved to
@@ -188,6 +235,11 @@ const (
 type ReadState struct {
 	LastReadTS string
 	HasUnread  bool
+	// LatestTS is the newest message timestamp the cache recorded for
+	// the conversation (channels.latest_synced_ts), or empty when none
+	// is known. DM ordering uses it before LastReadTS so a recent
+	// message outranks an older read mark.
+	LatestTS string
 	// MentionCount is the number of unread direct mentions: an explicit
 	// @user or an @here/@channel/@everyone broadcast. For DMs and group
 	// DMs (Slack's ims and mpims), client.counts is believed to report
@@ -237,8 +289,10 @@ type ActivityItem struct {
 // (channel + ts). The Activity feed itself returns only references; the
 // body text and author are fetched separately via messages.list.
 type ActivityMessage struct {
-	Text   string
-	UserID string
+	Text     string
+	UserID   string
+	ThreadTS ids.ThreadTS
+	Deleted  bool // messages.list returned a deletion marker, not a live source
 }
 
 // ActivityMsgKey is the map key for a hydrated activity message,
@@ -264,6 +318,15 @@ type UserProfile struct {
 	// not in a huddle or Slack did not send it; the huddle state
 	// itself decides whether a link may be offered, never this field.
 	HuddleChannelID string
+}
+
+// ChannelInfo is a conversation's details, as fetched by
+// ChannelService.Info. Topic and Purpose are Slack mrkdwn; zero fields
+// are unknown or unset.
+type ChannelInfo struct {
+	Topic, Purpose string
+	Members        int
+	Created        time.Time
 }
 
 // RateLimitedError is how adapters report Slack rate limiting, so the
@@ -309,4 +372,22 @@ type Theme struct {
 	Text        string `toml:"text"`
 	TextMuted   string `toml:"text_muted"`
 	Border      string `toml:"border"`
+}
+
+// RecentStatus is one entry of the user's recent statuses, as Slack's
+// own clients list them (users.customStatus.list). Emoji is ":name:" or
+// "". Created and Expire are Unix seconds; Expire is 0 when the status
+// never cleared.
+type RecentStatus struct {
+	Text, Emoji     string
+	Created, Expire int64
+}
+
+// Expiry is when this status clears if set again at now: the same
+// length as the first time, or 0 when it had none.
+func (r RecentStatus) Expiry(now time.Time) int64 {
+	if r.Created <= 0 || r.Expire <= r.Created {
+		return 0
+	}
+	return now.Unix() + r.Expire - r.Created
 }

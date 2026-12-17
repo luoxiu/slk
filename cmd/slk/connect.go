@@ -12,6 +12,7 @@ import (
 	"github.com/gammons/slk/internal/bootstrap"
 	"github.com/gammons/slk/internal/cache"
 	"github.com/gammons/slk/internal/config"
+	"github.com/gammons/slk/internal/core"
 	"github.com/gammons/slk/internal/debuglog"
 	"github.com/gammons/slk/internal/service"
 	slackclient "github.com/gammons/slk/internal/slack"
@@ -86,6 +87,9 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 		LastVisitedByChannel: make(map[string]int64),
 		ThreadSubsGate:       threadSubsGate{window: threadSubsSyncInterval},
 	}
+	if cfg.EffectiveSyncDrafts() {
+		wctx.Drafts = newDraftEngine(client, client.TeamID())
+	}
 	wctx.SubscriptionsAvailable = true
 
 	// Seed user names + bot flags from cache (fast, local). The bot
@@ -122,6 +126,7 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 			wctx.AvatarURLs.Store(u.ID, u.AvatarURL)
 		}
 	}
+	seedUserHandles(wctx, db)
 
 	// Construct the per-workspace async user resolver. It writes
 	// resolved display names to the cache DB and the name store, and
@@ -143,6 +148,18 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 		wctx.Edge, wctx.EdgeHealth.Degraded,
 	)
 	wctx.UserResolver.names = wctx.UserNames
+	wctx.UserResolver.identityTTL = time.Duration(cfg.Cache.IdentityTTLDays) * 24 * time.Hour
+
+	wctx.Subteams = newSubteamResolver(ctx, client.GetUserGroupInfo, wctx.UserGroups, wctx.MergeUserGroups,
+		func(map[string]string) {
+			if p != nil {
+				wctx.PublishUserGroups(p.Send)
+			}
+		}, log.Printf)
+
+	// Channel names include cached unjoined public channels, but resolving a
+	// mention only updates this store and metadata, never workspace rows.
+	wctx.ChannelResolver = newChannelResolver(wctx.TeamID, db, client.GetConversationInfo)
 
 	// Refetches other users' custom status and DND on the socket's
 	// ID-only user_invalidated / dnd_invalidated events. known reads the
@@ -198,12 +215,12 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 	// cache against edgeapi. See internal/bootstrap.
 	//
 	// This runs AFTER the channel-visits load because
-	// mostRecentlyVisitedChannel reads wctx.LastVisitedByChannel,
-	// which that load fills. It is the same expression the UI is
-	// handed as WorkspaceReadyMsg.LastChannelID, so the channel
-	// bootstrap opens is the channel the sidebar restores rather than
-	// a second, differently-chosen one. Empty is legal and means "open
-	// nothing" — a fresh profile with no recorded visits.
+	// startupChannelID reads wctx.LastVisitedByChannel, which that load
+	// fills. It makes the same choice the UI makes from
+	// WorkspaceReadyMsg's DefaultChannel and LastChannelID, so the
+	// channel bootstrap opens is the channel the sidebar restores rather
+	// than a second, differently-chosen one. Empty is legal and means
+	// "open nothing" — a fresh profile with no recorded visits.
 	//
 	// The old enumeration paths below (GetChannels, GetUnreadCounts,
 	// and the reconnect backfill) still run. That is
@@ -215,7 +232,8 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 	// is announced after it.
 	deactivatedBefore, _ := db.DeactivatedUsers()
 	res, err := bootstrap.Run(ctx, newBootstrapDeps(client, db, token.AccessToken,
-		mostRecentlyVisitedChannel(wctx.LastVisitedByChannel), wctx.EdgeHealth))
+		startupChannelID(db, client.TeamID(), cfg.ResolveDefaultChannel(client.TeamID()),
+			wctx.LastVisitedByChannel), wctx.EdgeHealth))
 	if err != nil {
 		return nil, fmt.Errorf("bootstrapping %s: %w", token.TeamName, err)
 	}
@@ -297,6 +315,8 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 		// it in later, and IsMuted is a safe no-op while not ready.
 		wctx.MuteStore = store
 	}
+	wctx.ChannelSort = res.ChannelSort
+	wctx.BoostUnreads = res.BoostUnreads
 
 	// Thread subscriptions are deliberately NOT fetched here. The
 	// trigger is the WorkspaceReadyMsg the reducer handles after
@@ -383,11 +403,15 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 		log.Printf("workspace %s: no conversations from either users.conversations or client.userBoot; the sidebar will be empty", token.TeamName)
 	}
 
+	wctx.SectionDefaults = sectionDefaults(cfg, client.TeamID())
 	for _, ch := range channels {
 		item, finderItem := buildChannelItem(ch, wctx, cfg, client.TeamID())
 		upsertChannelInDB(db, ch, item.Type, client.TeamID())
 		// No UI message: the ready message carries the workspace's set.
 		recordDeactivatedPeer(ch, db)
+		if (item.Type == "channel" || item.Type == "private") && item.Name != "" {
+			wctx.ChannelResolver.nameStore().Set(item.ID, item.Name)
+		}
 
 		if ch.IsIM {
 			if _, ok := wctx.UserNames.Get(ch.User); !ok {
@@ -399,8 +423,18 @@ func connectWorkspace(ctx context.Context, token slackclient.Token, db *cache.DB
 			seedDMFromCache(db, ch.User, &item, &finderItem)
 		}
 		wctx.Channels = append(wctx.Channels, item)
+		wctx.MarkConversation(item.ID)
 		finderItem.LastVisited = wctx.LastVisitedByChannel[ch.ID]
 		wctx.FinderItems = append(wctx.FinderItems, finderItem)
+	}
+
+	// Stars for workspaces without a usable section store (config-glob
+	// sections, or a failed sections bootstrap): userBoot's starred
+	// list is the same authority the store's stars section is built
+	// from, so seed the rows from it directly - otherwise existing
+	// stars render hollow and a click on the glyph would re-star.
+	if wctx.SectionStore == nil || !wctx.SectionStore.Ready() {
+		applyBootStars(wctx.Channels, res.Starred)
 	}
 
 	// Unread counts come from the boot response rather than a second
@@ -498,6 +532,7 @@ func (h *rtmEventHandler) OnConnect() {
 	firstConnect := !h.connected
 	h.connected = true
 	h.program.Send(ui.ConnectionStateMsg{State: int(statusbar.StateConnected)})
+	h.askForDrafts()
 	// Refresh Slack-native section state and reconcile starred rows on connect.
 	// The whole block is debounced to once per 30s so a rapid flap doesn't
 	// repeat missing-row lookups even when MaybeRebootstrap skips its fetch.
@@ -635,6 +670,65 @@ func (h *rtmEventHandler) syncOnReconnect(trigger string) bool {
 	return true
 }
 
+// askForDrafts asks the App to reload the workspace's drafts: on the
+// first connect that is the first list, after a reconnect it catches
+// drafts changed on other devices meanwhile.
+func (h *rtmEventHandler) askForDrafts() {
+	if h.wsCtx == nil || h.wsCtx.Drafts == nil {
+		return
+	}
+	h.program.Send(ui.DraftsStaleMsg{TeamID: h.workspaceID})
+}
+
 func (h *rtmEventHandler) OnDisconnect() {
 	h.program.Send(ui.ConnectionStateMsg{State: int(statusbar.StateDisconnected)})
+}
+
+// startupChannelID is the channel bootstrap opens for a workspace: the
+// configured default_channel when the cache holds a joined channel by
+// that name (core.ChannelNameMatcher, as the UI matches it), else the
+// most recently visited one. The UI makes the same choice from
+// WorkspaceReadyMsg, against the fresh conversation list; the cache is
+// the previous session's, so a channel left or renamed elsewhere since
+// can make the two differ. That costs only a cold first paint of the
+// channel the UI opens. On a first run the cache is empty and the
+// default is matched by the UI alone.
+func startupChannelID(db *cache.DB, teamID, defaultName string, visits map[string]int64) string {
+	if defaultName != "" && db != nil {
+		matches := core.ChannelNameMatcher(defaultName)
+		channels, err := db.ListChannels(teamID, true)
+		if err != nil {
+			log.Printf("warning: resolving default_channel %q for %s: %v", defaultName, teamID, err)
+		}
+		for _, ch := range channels {
+			if matches(ch.Type, ch.Name) {
+				return ch.ID
+			}
+		}
+	}
+	return mostRecentlyVisitedChannel(visits)
+}
+
+// seedUserHandles fills wctx.UserNamesByHandle from every cached user,
+// across workspaces. users.workspace_id records the workspace that first
+// cached a row, so ListUsers for this workspace misses a Grid user whose
+// row was cached elsewhere; their handle still has to resolve when an
+// mpdm channel name is drawn. Names already seeded from this workspace
+// win.
+func seedUserHandles(wctx *WorkspaceContext, db *cache.DB) {
+	if wctx == nil || db == nil {
+		return
+	}
+	handles, err := db.UserHandles()
+	if err != nil {
+		return
+	}
+	if wctx.UserNamesByHandle == nil {
+		wctx.UserNamesByHandle = map[string]string{}
+	}
+	for handle, name := range handles {
+		if _, ok := wctx.UserNamesByHandle[handle]; !ok {
+			wctx.UserNamesByHandle[handle] = name
+		}
+	}
 }

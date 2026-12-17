@@ -16,8 +16,16 @@ func TestExtractLinks(t *testing.T) {
 	}{
 		{
 			name: "no links",
-			text: "just some text with <@U123> and <#C123|general>",
+			text: "just some text",
 			want: nil,
+		},
+		{
+			name: "user mentions open the DM",
+			text: "ask <@U123> or <@U456|bob>",
+			want: []Link{
+				{URL: "slack://dm?id=U123"},
+				{URL: "slack://dm?id=U456", Label: "@bob"},
+			},
 		},
 		{
 			name: "bare link",
@@ -60,8 +68,17 @@ func TestExtractLinks(t *testing.T) {
 		{name: "javascript refused", text: "<javascript:alert(1)|x> <javascript:alert(1)>", want: nil},
 		{name: "data refused", text: "<data:text/html;base64,AAAA>", want: nil},
 		{name: "vbscript refused", text: "<vbscript:msgbox(1)|x>", want: nil},
-		{name: "channel mention", text: "<#CFAKE0001|general>", want: nil},
-		{name: "user mention", text: "<@UFAKE0001>", want: nil},
+		{name: "channel mention", text: "<#CFAKE0001|general>", want: []Link{
+			{URL: "slack://channel?id=CFAKE0001&name=general", Label: "#general"},
+		}},
+		{name: "bare channel mention", text: "see <#CFAKE0002>", want: []Link{
+			{URL: "slack://channel?id=CFAKE0002"},
+		}},
+		{name: "mention and link in order", text: "<https://a.example/1> then <#CFAKE0003|ops>", want: []Link{
+			{URL: "https://a.example/1"},
+			{URL: "slack://channel?id=CFAKE0003&name=ops", Label: "#ops"},
+		}},
+		{name: "user mention", text: "<@UFAKE0001>", want: []Link{{URL: "slack://dm?id=UFAKE0001"}}},
 		{name: "broadcast", text: "<!here> <!subteam^SFAKE0001|@team>", want: nil},
 	}
 	for _, tc := range cases {
@@ -184,7 +201,7 @@ func TestMessageLinks(t *testing.T) {
 			want: []Link{{URL: "https://example.com/body", Label: "body label"}},
 		},
 		{
-			name: "section drawn after the rich_text body: body link comes first and wins dedup",
+			name: "rich_text after a section is drawn in place below it: section link comes first and wins dedup",
 			msg: MessageItem{Blocks: []blocks.Block{
 				blocks.SectionBlock{Text: "<https://example.com/same|section label>"},
 				blocks.RichTextBlock{Elements: []slack.RichTextElement{
@@ -195,7 +212,7 @@ func TestMessageLinks(t *testing.T) {
 					}},
 				}},
 			}},
-			want: []Link{{URL: "https://example.com/same", Label: "body label"}},
+			want: []Link{{URL: "https://example.com/same", Label: "section label"}},
 		},
 		{
 			name: "blocks carry the body: msg.Text fallback links are not drawn, skipped",
@@ -234,7 +251,7 @@ func TestMessageLinks(t *testing.T) {
 			want: nil,
 		},
 		{
-			name: "top-level rich_text: only the first non-empty block renders, later links invisible",
+			name: "top-level rich_text: the leading block renders in the body row, the one after the section in place below it",
 			msg: MessageItem{Blocks: []blocks.Block{
 				blocks.RichTextBlock{Elements: []slack.RichTextElement{
 					&slack.RichTextSection{Elements: []slack.RichTextSectionElement{
@@ -255,6 +272,7 @@ func TestMessageLinks(t *testing.T) {
 			want: []Link{
 				{URL: "https://example.com/first", Label: "first"},
 				{URL: "https://example.com/section", Label: "section"},
+				{URL: "https://example.com/second", Label: "second"},
 			},
 		},
 		{

@@ -389,6 +389,37 @@ func TestFetcher_FetchPopulatesPrerender(t *testing.T) {
 	}
 }
 
+// bgChangeImage changes the encode background the first time its pixels
+// are read, the way a theme switch landing mid-encode would.
+type bgChangeImage struct {
+	image.Image
+	once sync.Once
+}
+
+func (i *bgChangeImage) At(x, y int) imgcolor.Color {
+	i.once.Do(func() { SetEncodeBackground(imgcolor.RGBA{R: 7, G: 8, B: 9, A: 255}) })
+	return i.Image.At(x, y)
+}
+
+// TestMaybePrerender_DropsResultWhenBackgroundChanges pins the theme
+// race: the encoders read the compositing background while they run, so
+// a render encoded before a switch must not be stored under the new
+// theme's cache key, or the new theme serves old-coloured pixels.
+func TestMaybePrerender_DropsResultWhenBackgroundChanges(t *testing.T) {
+	SetEncodeBackground(imgcolor.RGBA{R: 1, G: 2, B: 3, A: 255})
+	cache, _ := NewCache(t.TempDir(), 10)
+	f := NewFetcher(cache, http.DefaultClient)
+	f.ConfigurePrerender(ProtoHalfBlock)
+
+	cellTarget := image.Pt(4, 2)
+	src := &bgChangeImage{Image: image.NewRGBA(image.Rect(0, 0, 8, 4))}
+	f.maybePrerender("bgkey", src, cellTarget)
+
+	if _, ok := f.Prerendered("bgkey", cellTarget, ProtoHalfBlock); ok {
+		t.Fatal("prerender stored pixels encoded against the old background under the new key")
+	}
+}
+
 // TestFetcher_DecodesWebP exercises the WebP decode path that Slack's
 // avatar CDN now serves for many users. Without a registered WebP
 // decoder the download succeeds but image.Decode fails with "image:
@@ -453,6 +484,36 @@ func TestFetcher_HTTPErrorPropagates(t *testing.T) {
 	})
 	if err == nil {
 		t.Fatal("expected error")
+	}
+}
+
+// A downloader set with SetDownloader replaces the HTTP path, so a
+// source that is not a plain URL (an encrypted Matrix event's media)
+// can feed the same cache, decode and downscale pipeline.
+func TestFetcher_DownloaderReplacesHTTP(t *testing.T) {
+	pngBytes := tinyPNG(t, 100, 100, imgcolor.RGBA{200, 0, 0, 255})
+
+	cache, _ := NewCache(t.TempDir(), 10)
+	f := NewFetcher(cache, http.DefaultClient)
+	var urls []string
+	f.SetDownloader(func(_ context.Context, url string) ([]byte, string, error) {
+		urls = append(urls, url)
+		return pngBytes, "image/png", nil
+	})
+
+	req := FetchRequest{Key: "k1", URL: "matrix-event:!r:x/$e", Target: image.Pt(20, 20)}
+	res, err := f.Fetch(context.Background(), req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if res.Img.Bounds().Dx() != 20 || res.Mime != "image/png" {
+		t.Errorf("got %v %q, want a 20px-wide image/png", res.Img.Bounds(), res.Mime)
+	}
+	if _, err := f.Fetch(context.Background(), req); err != nil {
+		t.Fatal(err)
+	}
+	if len(urls) != 1 || urls[0] != req.URL {
+		t.Errorf("downloader calls = %q, want one for %q", urls, req.URL)
 	}
 }
 

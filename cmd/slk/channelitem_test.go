@@ -7,6 +7,7 @@ import (
 	"github.com/gammons/slk/internal/config"
 	"github.com/gammons/slk/internal/service"
 	slk "github.com/gammons/slk/internal/slack"
+	"github.com/gammons/slk/internal/ui/sidebar"
 	"github.com/slack-go/slack"
 )
 
@@ -152,7 +153,7 @@ func bootstrappedStore(t *testing.T, mapping map[string][]string) *service.Secti
 func TestBuildChannelItem_StoreReady_StoreWins(t *testing.T) {
 	cfg := config.Config{
 		Sections: map[string]config.SectionDef{
-			"Globbed": {Channels: []string{"alerts*"}, Order: 1},
+			"Globbed": {Channels: []string{"alerts*"}, Order: new(1)},
 		},
 	}
 	wctx := &WorkspaceContext{
@@ -175,7 +176,7 @@ func TestBuildChannelItem_StoreReady_StoreWins(t *testing.T) {
 func TestBuildChannelItem_StoreReady_StoreMisses_FallsToGlob(t *testing.T) {
 	cfg := config.Config{
 		Sections: map[string]config.SectionDef{
-			"Globbed": {Channels: []string{"alerts*"}, Order: 1},
+			"Globbed": {Channels: []string{"alerts*"}, Order: new(1)},
 		},
 	}
 	// Bootstrap a Ready store with no entry for C1; the resolver should
@@ -200,7 +201,7 @@ func TestBuildChannelItem_StoreReady_StoreMisses_FallsToGlob(t *testing.T) {
 func TestBuildChannelItem_StoreNil_UsesGlob(t *testing.T) {
 	cfg := config.Config{
 		Sections: map[string]config.SectionDef{
-			"Globbed": {Channels: []string{"alerts*"}, Order: 1},
+			"Globbed": {Channels: []string{"alerts*"}, Order: new(1)},
 		},
 	}
 	wctx := &WorkspaceContext{
@@ -226,7 +227,7 @@ func TestBuildChannelItem_GlobMatchPopulatesChannelOrder(t *testing.T) {
 	// ChannelOrder field, where the sidebar comparator picks it up.
 	cfg := config.Config{
 		Sections: map[string]config.SectionDef{
-			"Eng": {Channels: []string{"eng-general:1", "eng-*:5"}, Order: 1},
+			"Eng": {Channels: []string{"eng-general:1", "eng-*:5"}, Order: new(1)},
 		},
 	}
 	wctx := &WorkspaceContext{
@@ -268,7 +269,7 @@ func TestBuildChannelItem_SlackStoreWins_ChannelOrderZero(t *testing.T) {
 	// the lookup, and the resulting item carries no ChannelOrder.
 	cfg := config.Config{
 		Sections: map[string]config.SectionDef{
-			"Eng": {Channels: []string{"alerts-*:9"}, Order: 1},
+			"Eng": {Channels: []string{"alerts-*:9"}, Order: new(1)},
 		},
 	}
 	wctx := &WorkspaceContext{
@@ -294,7 +295,7 @@ func TestBuildChannelItem_SlackStoreWins_ChannelOrderZero(t *testing.T) {
 func TestBuildChannelItem_StoreNotReady_UsesGlob(t *testing.T) {
 	cfg := config.Config{
 		Sections: map[string]config.SectionDef{
-			"Globbed": {Channels: []string{"alerts*"}, Order: 1},
+			"Globbed": {Channels: []string{"alerts*"}, Order: new(1)},
 		},
 	}
 	// Fresh store (never bootstrapped) reports Ready()==false; the
@@ -313,5 +314,59 @@ func TestBuildChannelItem_StoreNotReady_UsesGlob(t *testing.T) {
 	item, _ := buildChannelItem(ch, wctx, cfg, "T1")
 	if item.Section != "Globbed" {
 		t.Errorf("Section = %q, want Globbed (store not ready, even though it has a mapping)", item.Section)
+	}
+}
+
+// applyBootStars seeds the star flag on the boot-built rows from
+// userBoot's starred list, for workspaces whose section store is not
+// usable: the list is the same authority the store's stars section is
+// built from, and without it existing stars would render hollow (and a
+// glyph click would re-star instead of un-starring).
+func TestApplyBootStars(t *testing.T) {
+	channels := []sidebar.ChannelItem{
+		{ID: "C1", Name: "general", Type: "channel"},
+		{ID: "D1", Name: "", Type: "dm"},
+		{ID: "C2", Name: "random", Type: "channel"},
+	}
+	applyBootStars(channels, []string{"D1", "C2"})
+	for _, ch := range channels {
+		want := ch.ID == "D1" || ch.ID == "C2"
+		if ch.IsStarred != want {
+			t.Errorf("%s IsStarred = %v; want %v", ch.ID, ch.IsStarred, want)
+		}
+	}
+
+	// An empty list clears nothing (it is "no data", not "no stars"
+	// only when the source had none; boot's list is authoritative
+	// either way, so empty means unstarred - mirror that).
+	applyBootStars(channels, nil)
+	for _, ch := range channels {
+		if ch.IsStarred {
+			t.Errorf("%s stayed starred after an empty boot list", ch.ID)
+		}
+	}
+}
+
+func TestSectionDefaults(t *testing.T) {
+	if got := sectionDefaults(config.Config{}, "T1"); got != nil {
+		t.Errorf("no sections: got %v, want nil", got)
+	}
+
+	expanded := false
+	cfg := config.Config{Sections: map[string]config.SectionDef{
+		"Channels": {Order: new(-1), Collapsed: &expanded},
+		"Alerts":   {Channels: []string{"alerts"}, Order: new(2)},
+		"Apps":     {Collapsed: &expanded},
+	}}
+
+	got := sectionDefaults(cfg, "T1")
+	if ch := got["Channels"]; ch.Order == nil || *ch.Order != -1 || ch.Collapsed == nil || *ch.Collapsed {
+		t.Errorf("Channels = %+v, want order -1, expanded", ch)
+	}
+	if al := got["Alerts"]; al.Order == nil || *al.Order != 2 || al.Collapsed != nil {
+		t.Errorf("Alerts = %+v, want order 2, collapse unset", al)
+	}
+	if ap := got["Apps"]; ap.Order != nil {
+		t.Errorf("Apps order = %d, want unset", *ap.Order)
 	}
 }

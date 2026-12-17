@@ -98,12 +98,13 @@ type agentCommand struct {
 // up their synopsis), which a variable would make an initialization
 // cycle. The handlers live in agentcmd_auth.go, agentcmd_read.go,
 // agentcmd_read_lists.go, agentcmd_write.go, agentcmd_drafts.go,
-// agentcmd_mark.go, agentcmd_later.go and agentcmd_listen.go.
+// agentcmd_scheduled.go, agentcmd_mark.go, agentcmd_later.go and
+// agentcmd_listen.go.
 func agentCommands() []agentCommand {
 	return []agentCommand{
 		{"message list", "<target> [--thread-ts TS] [--oldest TS] [--latest TS] [--limit N] [--max-body-chars N] [--resolve-users] [--include-reactions] [--download-files]", runAgentMessageList},
 		{"message get", "<target> [--ts TS] [--thread-ts TS] [--max-body-chars N] [--download-files]", runAgentMessageGet},
-		{"message send", "<target> <text> [--thread-ts TS] [--attach PATH]... (<text> may be left out with --attach)", runAgentMessageSend},
+		{"message send", "<target> <text> [--thread-ts TS] [--attach PATH]... [--at RFC3339|UNIX | --in 30m|2h|3d] (<text> may be left out with --attach; --at/--in schedule it)", runAgentMessageSend},
 		{"message react add", "<target> <emoji> [--ts TS]", runAgentReactAdd},
 		{"message react remove", "<target> <emoji> [--ts TS]", runAgentReactRemove},
 		{"message edit", "<target> <text> [--ts TS]", runAgentMessageEdit},
@@ -112,6 +113,8 @@ func agentCommands() []agentCommand {
 		{"message draft create", "<target> <text> [--thread-ts TS] [--broadcast]", runAgentDraftCreate},
 		{"message draft update", "<draft-id> <text>", runAgentDraftUpdate},
 		{"message draft delete", "<draft-id>", runAgentDraftDelete},
+		{"message scheduled list", "[--limit N]", runAgentScheduledList},
+		{"message scheduled cancel", "<id>", runAgentScheduledCancel},
 		{"unreads", "[--max-messages N] [--max-body-chars N]", runAgentUnreads},
 		{"search messages", "<query> [--after YYYY-MM-DD] [--before YYYY-MM-DD] [--user U] [--limit N]", runAgentSearchMessages},
 		{"channel list", "[--limit N] [--cursor C]", runAgentChannelList},
@@ -226,7 +229,7 @@ func printAgentCommands(w io.Writer) {
 	fmt.Fprintln(w, "\nEvery command takes --workspace <slug|team id|name|domain>, needed when more than one is signed in; SLK_WORKSPACE, then [general] default_workspace in config.toml, set its default.")
 	fmt.Fprintln(w, "<target> is a channel ID (C…, D…, G…), #channel-name, or a message link.")
 	fmt.Fprintln(w, "Flags may come before or after arguments; everything after -- is an argument.")
-	fmt.Fprintln(w, "SLK_SAFE_MODE=1 refuses send, edit, delete, react, channel mark, later's writes (all but later list) and draft update and delete; draft list and create are allowed.")
+	fmt.Fprintln(w, "SLK_SAFE_MODE=1 refuses send (scheduled or not), edit, delete, react, channel mark, later's writes (all but later list), draft update and delete, and scheduled cancel; draft list and create and scheduled list are allowed.")
 }
 
 // ---------------------------------------------------------------------
@@ -297,9 +300,10 @@ func reportAgentError(env *agentEnv, err error) int {
 	return code
 }
 
-// requireWritable refuses a write (send, edit, delete, react, channel
-// mark, later's writes, draft update and delete; listing and creating
-// drafts are exempt) while SLK_SAFE_MODE is set:
+// requireWritable refuses a write (send, scheduled or not, edit, delete,
+// react, channel mark, later's writes, draft update and delete,
+// scheduled cancel; listing and creating drafts and listing scheduled
+// messages are exempt) while SLK_SAFE_MODE is set:
 // Callers set it in unattended sessions and unset it only for the one
 // command the user approved. Call it first, before opening a
 // client, so a refused write makes no request at all. Any value but ""

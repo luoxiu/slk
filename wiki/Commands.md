@@ -23,10 +23,14 @@ the status bar beside the prompt, with the current one highlighted.
 |---|---|---|
 | `:ws` | `1`–`9` jumps straight to a workspace | Open the workspace picker |
 | `:activity` | `Ctrl+a`, or the sidebar's ◉ Activity row | Open the Activity view (mentions, thread replies, reactions to your messages, DMs) |
-| `:huddle` | `H` | Copy the huddle link of the conversation on screen. With the thread pane focused it's the thread's channel; in the Threads or Activity view, the highlighted row's |
+| `:drafts` | the sidebar's ✎ Drafts row, directly under Threads | List this workspace's Slack drafts. The sidebar opens them in the message pane (`Enter` jumps, `d` deletes); `:drafts` opens the same list as a dialog. Needs `[compose] sync_drafts` |
+| `:schedule [RFC3339 time]` | | Pick when Slack should send the focused text draft. Supplying an exact RFC3339 time skips the picker. Needs `[compose] sync_drafts` |
+| `:huddle` | `H` | Copy the huddle link of the conversation on screen. With the thread pane focused it's the thread's channel; in the Threads, Drafts or Activity view, the highlighted row's |
 | `:marks` | `'` (unless `[marks] show_jump_overlay` is off) | List every mark in the workspace with its channel and a preview of the message. `:marks` always shows the list, whatever `show_jump_overlay` says |
 | `:delmarks abc` | `Backspace` on a row in `:marks` | Delete marks by letter. `:delmarks a b c` works too; letters with no mark are ignored |
 | `:compact` | `appearance.compact` config option | Switch between standard and compact styles |
+| `:suppress` | | Hide the selected message's author: only in this conversation, or everywhere in the workspace. Their messages stop showing (thread replies too), notifying and marking channels unread. Saved to `config.toml`; see [Hiding authors](Configuration#hiding-authors) |
+| `:suppressed` | | List the authors hidden in this workspace. `Backspace` on a row stops hiding them, and their messages come back |
 | `:sp` | `Ctrl+w s` | Split the focused window, one above the other |
 | `:vsp` | `Ctrl+w v` | Split the focused window side by side |
 | `:q` | `Ctrl+w q` | Close the focused window. This never quits slk: on the last window it says "Cannot close last window" |
@@ -42,6 +46,21 @@ Windows also have `Ctrl+w h` / `j` / `k` / `l` to move focus to the window
 in that direction and `Ctrl+w w` to cycle through them. A split says "Not
 enough room" when the window is too small to divide. While a file is
 uploading, the window commands don't run ("Upload in progress").
+
+### Schedule a message
+
+Type a text draft in a channel or reply composer. Press `Esc` to leave it
+unsent (`Esc` twice in compose Vim mode), then run `:schedule`.
+Use `j` / `k` or the arrow keys to select a time. Check the exact local date,
+UTC offset, and destination before pressing `Enter`. A thread reply shows
+whether it stays in the thread or also posts to the channel.
+
+For a custom time, select **Custom date and time…** and press `Enter`. Type
+`YYYY-MM-DD HH:MM` in local time, then press `Enter` to preview and `Enter`
+again to schedule. `Esc` goes back without changing the draft. If a clock
+change makes the local time ambiguous, use an explicit offset instead.
+For example, `:schedule 2030-11-03T01:30:00-05:00` queues the second
+1:30 AM in New York that day without opening the picker.
 
 ### Looking for something else?
 
@@ -100,5 +119,11 @@ can see.
   "/name is not a valid command") and puts what you typed back in the
   composer, unless you've started typing something else there by then.
 
-slk doesn't have a picker listing the workspace's commands yet, so you need
-to know the command's name.
+Once the workspace's commands have loaded, typing `/` at the start of an
+empty composer opens a list of them plus slk's own commands. Each row is
+the command, its usage, and a one-line description. Tab or Enter fills in
+`/name ` and leaves it unrun; Esc closes the list; a space closes it so
+you can type arguments. Enter runs the command once the list is closed.
+Aliases such as `/dm` are not listed; typing one in full still runs it.
+If the command list never loads, the popup stays closed and typed
+commands still run.

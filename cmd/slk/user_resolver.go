@@ -1,6 +1,7 @@
 package main
 
 import (
+	"cmp"
 	"context"
 	"strings"
 	"sync"
@@ -9,11 +10,13 @@ import (
 	tea "charm.land/bubbletea/v2"
 	"github.com/gammons/slk/internal/avatar"
 	"github.com/gammons/slk/internal/cache"
+	"github.com/gammons/slk/internal/core"
 	"github.com/gammons/slk/internal/debuglog"
 	slackclient "github.com/gammons/slk/internal/slack"
 	"github.com/gammons/slk/internal/slack/edge"
 	"github.com/gammons/slk/internal/ui"
 	"github.com/slack-go/slack"
+	"golang.org/x/sync/singleflight"
 )
 
 // userResolverConcurrency caps how many users.info round trips the
@@ -59,6 +62,14 @@ type userResolver struct {
 	avatars  *avatar.Cache
 	send     func(tea.Msg)
 	inflight sync.Map // userID -> struct{}
+	// bots shares one bots.info call between the senders of one webhook,
+	// which RequestBot keys apart (core.BotAuthorID) but which have one
+	// bot_id. botInfo holds the answers: botID -> *slack.Bot.
+	bots    singleflight.Group
+	botInfo sync.Map
+	// botIcon returns the icon a bot author's messages carried
+	// ((*slackclient.Client).BotIcon), or "" when none was seen.
+	botIcon func(authorID string) string
 	// Successful lookups queue peer IDs for the serialized event owner.
 	// Coalesce repeat resolutions without blocking background or synchronous
 	// callers; neither may mutate conversation slices here.
@@ -90,6 +101,51 @@ type userResolver struct {
 	// avatarTried is RequestAvatar's once-per-session set: userID ->
 	// struct{}. Entries are never removed.
 	avatarTried sync.Map
+
+	// identityTTL is how long a cached identity is trusted before the
+	// next sighting refetches it; <= 0 never refreshes. now is the
+	// clock for that check (nil: time.Now).
+	identityTTL time.Duration
+	now         func() time.Time
+
+	// freshUntil memoizes, per user CheckFresh found fresh, when that
+	// row's TTL runs out, so every author and mention shown can be
+	// checked without a users-row read each. The row's stamp only moves
+	// forward, so the memo never outlives it.
+	freshUntil sync.Map // userID -> time.Time
+}
+
+func (r *userResolver) clock() time.Time {
+	if r.now != nil {
+		return r.now()
+	}
+	return time.Now()
+}
+
+// identityFresh reports whether u needs no refetch. A row without a
+// stamp predates TTL tracking: it counts as fresh and is stamped now,
+// so it expires one TTL after upgrade instead of every legacy row
+// refetching on first launch.
+func (r *userResolver) identityFresh(u cache.User) bool {
+	if r.identityTTL <= 0 {
+		return true
+	}
+	now := r.clock()
+	if u.UpdatedAt == 0 {
+		_ = r.db.StampUserUpdatedAt(u.ID, now.Unix())
+		return true
+	}
+	return now.Sub(time.Unix(u.UpdatedAt, 0)) < r.identityTTL
+}
+
+// preloadAvatar loads userID's avatar, reloading it when the row being
+// replaced held a different URL (a refresh found a new picture).
+func (r *userResolver) preloadAvatar(userID, oldURL, newURL string) {
+	if oldURL != "" && newURL != "" && oldURL != newURL {
+		r.avatars.Refresh(userID, newURL)
+		return
+	}
+	r.avatars.Preload(userID, newURL)
 }
 
 func newUserResolver(
@@ -104,6 +160,7 @@ func newUserResolver(
 	return &userResolver{
 		teamID:       teamID,
 		client:       client,
+		botIcon:      client.BotIcon,
 		db:           db,
 		avatars:      avatars,
 		send:         send,
@@ -113,6 +170,34 @@ func newUserResolver(
 		degraded:     degraded,
 		pending:      map[string]struct{}{},
 	}
+}
+
+// CheckFresh is Request for a user the caller already shows by name:
+// it refetches only a cached users row past the identity TTL, and the
+// cached name keeps showing meanwhile. Cheap enough for every author
+// and mention rendered (see freshUntil). A user with no row is
+// Request's.
+func (r *userResolver) CheckFresh(userID string) {
+	if r == nil || userID == "" || r.identityTTL <= 0 {
+		return
+	}
+	if until, ok := r.freshUntil.Load(userID); ok && r.clock().Before(until.(time.Time)) {
+		return
+	}
+	u, err := r.db.GetUser(userID)
+	if err != nil || (u.DisplayName == "" && u.Name == "") {
+		return
+	}
+	if r.identityFresh(u) {
+		// identityFresh stamps a legacy row with now.
+		stamp := r.clock()
+		if u.UpdatedAt != 0 {
+			stamp = time.Unix(u.UpdatedAt, 0)
+		}
+		r.freshUntil.Store(userID, stamp.Add(r.identityTTL))
+		return
+	}
+	r.Request(userID)
 }
 
 // Request enqueues a users.info fetch for userID. Returns immediately.
@@ -125,15 +210,14 @@ func (r *userResolver) Request(userID string) {
 	if _, exists := r.inflight.LoadOrStore(userID, struct{}{}); exists {
 		return
 	}
-	// Skip if already named (in cache.User); unnamed placeholder rows still
-	// need a first successful profile lookup. This is the hot path
+	// Skip if already named (in cache.User) and still within the identity
+	// TTL; unnamed placeholder rows still need a first successful lookup. This is the hot path
 	// for membership.Manager which calls Request for every channel
 	// member returned by conversations.members; without this, every
 	// channel-switch refetches users.info for each member, which is
 	// O(channel-size) API calls per switch (a 1000-member shared
-	// channel = 1000 calls). Stale-data refresh is the responsibility
-	// of an explicit re-resolution path (not implemented here); this
-	// gate is for "first time we see this user".
+	// channel = 1000 calls). Past the TTL (identityFresh) the next
+	// sighting refetches, picking up renames and new avatars.
 	//
 	// Order matters: inflight.LoadOrStore first (claim the slot),
 	// THEN the cache check (bail if cached), with inflight.Delete on
@@ -141,7 +225,7 @@ func (r *userResolver) Request(userID string) {
 	// both miss the cache, both then LoadOrStore (one wins, the loser
 	// silently returns). Store-first + check-second means at most one
 	// goroutine ever passes the cache check.
-	if u, err := r.db.GetUser(userID); err == nil && (u.DisplayName != "" || u.Name != "") {
+	if u, err := r.db.GetUser(userID); err == nil && (u.DisplayName != "" || u.Name != "") && r.identityFresh(u) {
 		r.inflight.Delete(userID)
 		return
 	}
@@ -209,7 +293,11 @@ func (r *userResolver) resolveOneContext(ctx context.Context, userID string) {
 	// Subsequent resolveUserCached misses fall back to the DB row we
 	// just upserted, so we don't re-fetch on every miss in the small
 	// window before UserResolvedMsg lands.
-	r.avatars.Preload(userID, u.Profile.Image32)
+	var oldURL string
+	if prev, err := r.db.GetUser(userID); err == nil {
+		oldURL = prev.AvatarURL
+	}
+	r.preloadAvatar(userID, oldURL, u.Profile.Image32)
 	wasDeleted := knownDeleted(r.db, userID)
 	_ = r.db.UpsertUser(cache.User{
 		ID:               userID,
@@ -244,6 +332,7 @@ func (r *userResolver) resolveOneContext(ctx context.Context, userID string) {
 			TeamID:      r.teamID,
 			UserID:      userID,
 			DisplayName: name,
+			Username:    u.Name,
 			IsBot:       isBot,
 		})
 	}
@@ -452,20 +541,41 @@ func (r *userResolver) ResolveNowContext(ctx context.Context, ids []string) []ed
 	return users
 }
 
+// edgeUserName is the name slk shows for an edge user: display name,
+// else real name, else handle.
+func edgeUserName(u edge.User) string {
+	if u.Profile.DisplayName != "" {
+		return u.Profile.DisplayName
+	}
+	if u.Profile.RealName != "" {
+		return u.Profile.RealName
+	}
+	return u.Name
+}
+
 // applyEdgeUser records one user the edge batch returned: cache row
 // (created — these are misses), avatar preload, and the same resolved,
 // status and external messages the per-user path emits.
 func (r *userResolver) applyEdgeUser(u edge.User) {
+	r.recordEdgeUser(u, true)
+}
+
+// recordEdgeUser is applyEdgeUser with the avatar preload optional,
+// for a caller that records users nobody is about to draw (the
+// new-message picker's search results). A user the avatar cache
+// already holds is not skipped: this call stores the new URL, so no
+// later lookup would see that the picture changed.
+func (r *userResolver) recordEdgeUser(u edge.User, preloadAvatar bool) {
 	defer r.inflight.Delete(u.ID)
-	name := u.Profile.DisplayName
-	if name == "" {
-		name = u.Profile.RealName
-	}
-	if name == "" {
-		name = u.Name
-	}
+	name := edgeUserName(u)
 	isExternal := u.TeamID != "" && u.TeamID != r.teamID
-	r.avatars.Preload(u.ID, u.Profile.ImageOriginal)
+	if preloadAvatar || r.avatars.URL(u.ID) != "" {
+		var oldURL string
+		if prev, err := r.db.GetUser(u.ID); err == nil {
+			oldURL = prev.AvatarURL
+		}
+		r.preloadAvatar(u.ID, oldURL, u.Profile.ImageOriginal)
+	}
 	wasDeleted := knownDeleted(r.db, u.ID)
 	_ = r.db.UpsertUserFromEdge(r.teamID, cache.EdgeUserUpdate{
 		ID:               u.ID,
@@ -501,6 +611,7 @@ func (r *userResolver) applyEdgeUser(u edge.User) {
 			TeamID:      r.teamID,
 			UserID:      u.ID,
 			DisplayName: name,
+			Username:    u.Name,
 			IsBot:       u.IsBot,
 		})
 	}
@@ -510,41 +621,64 @@ func (r *userResolver) applyEdgeUser(u edge.User) {
 }
 
 // RequestBot enqueues a bots.info fetch for a bot author (bot_message has
-// no `user`, only a `bot_id`). Keyed by botID so the resolved name +
-// avatar attach to messages whose UserID was set to the bot_id. username
+// no `user`, only a `bot_id`). Keyed by core.BotAuthorID(botID, username)
+// so the resolved name + avatar attach to messages whose UserID was set
+// to that author ID, and two senders of one webhook stay apart. username
 // is the name carried on the message (used as a fallback / immediate
-// value); bots.info supplies the icon (and a name if the message had
-// none). Mirrors Request: inflight dedup, cache-skip, async fetch,
+// value). The icon is the one the author's messages carried (botIcon),
+// else the bots.info icon, and bots.info also supplies a name if the
+// message had none. A cached row is kept unless the messages now carry
+// another icon, which then replaces the loaded avatar too. Mirrors Request: inflight dedup, cache-skip, async fetch,
 // Preload + UpsertUser + UserResolvedMsg (which AvatarReadyMsg follows).
 func (r *userResolver) RequestBot(botID, username string) {
 	if r == nil || botID == "" {
 		return
 	}
-	if _, exists := r.inflight.LoadOrStore(botID, struct{}{}); exists {
+	authorID := core.BotAuthorID(botID, username)
+	if _, exists := r.inflight.LoadOrStore(authorID, struct{}{}); exists {
 		return
 	}
-	if _, err := r.db.GetUser(botID); err == nil {
-		r.inflight.Delete(botID)
+	iconURL := ""
+	if r.botIcon != nil {
+		iconURL = r.botIcon(authorID)
+	}
+	u, err := r.db.GetUser(authorID)
+	cached := err == nil
+	fresh := cached && r.identityFresh(u)
+	if fresh && (iconURL == "" || u.AvatarURL == iconURL) {
+		r.inflight.Delete(authorID)
 		return
+	}
+	if cached && !fresh {
+		// Past the TTL: ask bots.info again rather than reuse its
+		// answer from earlier in this session.
+		r.botInfo.Delete(botID)
 	}
 	go func() {
-		defer r.inflight.Delete(botID)
-		bot, err := r.client.GetBotInfo(context.Background(), botID)
-		if err != nil {
-			debuglog.Cache("userResolver: GetBotInfo team=%s bot=%s err=%v", r.teamID, botID, err)
-			return
-		}
+		defer r.inflight.Delete(authorID)
 		name := username
-		if name == "" {
-			name = bot.Name
+		if name == "" || iconURL == "" {
+			bot, err := r.botInfoFor(botID)
+			if err != nil {
+				debuglog.Cache("userResolver: GetBotInfo team=%s bot=%s err=%v", r.teamID, botID, err)
+				if iconURL == "" {
+					return
+				}
+			} else {
+				name = cmp.Or(name, bot.Name)
+				iconURL = cmp.Or(iconURL, bestBotIcon(bot.Icons))
+			}
 		}
-		if name == "" {
-			name = botID
+		name = cmp.Or(name, botID)
+		if cached {
+			// Preload keeps the first URL it saw for an author all
+			// session, so a changed icon is loaded past it.
+			r.avatars.PreloadSync(authorID, iconURL)
+		} else {
+			r.avatars.Preload(authorID, iconURL)
 		}
-		iconURL := bestBotIcon(bot.Icons)
-		r.avatars.Preload(botID, iconURL)
 		_ = r.db.UpsertUser(cache.User{
-			ID:          botID,
+			ID:          authorID,
 			WorkspaceID: r.teamID,
 			Name:        name,
 			DisplayName: name,
@@ -552,16 +686,37 @@ func (r *userResolver) RequestBot(botID, username string) {
 			Presence:    "away",
 			IsBot:       true,
 		})
-		r.names.Set(botID, name) // see resolveOne
+		r.names.Set(authorID, name) // see resolveOne
 		if r.send != nil {
 			r.send(ui.UserResolvedMsg{
 				TeamID:      r.teamID,
-				UserID:      botID,
+				UserID:      authorID,
 				DisplayName: name,
 				IsBot:       true,
 			})
 		}
 	}()
+}
+
+// botInfoFor returns the bots.info answer for botID. Concurrent calls for
+// one bot share a request, and a successful answer is kept for the
+// resolver's life.
+func (r *userResolver) botInfoFor(botID string) (*slack.Bot, error) {
+	if bot, ok := r.botInfo.Load(botID); ok {
+		return bot.(*slack.Bot), nil
+	}
+	v, err, _ := r.bots.Do(botID, func() (any, error) {
+		bot, err := r.client.GetBotInfo(context.Background(), botID)
+		if err != nil {
+			return nil, err
+		}
+		r.botInfo.Store(botID, bot)
+		return bot, nil
+	})
+	if err != nil {
+		return nil, err
+	}
+	return v.(*slack.Bot), nil
 }
 
 // bestBotIcon returns the best bot icon URL for the avatar grid. The

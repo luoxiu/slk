@@ -43,6 +43,53 @@ func TestSixelPainter_PaintsNewPlacement(t *testing.T) {
 	}
 }
 
+// A placement with MarginSGR repaints the cells the sixel cursor advance
+// paints with the terminal default: one column right of the image, and
+// one row below it.
+func TestSixelPainter_RepaintsSixelMarginAfterImage(t *testing.T) {
+	p := NewSixelPainter()
+	pl := pl("a", 5, 12, 2, 4)
+	const margin = "\x1b[48;2;1;2;3m"
+	pl.MarginSGR = margin
+
+	plan := applyPlan(t, p, []SixelPlacement{pl}, "", false)
+	out := string(plan.Bytes)
+	imgAt := strings.Index(out, "\x1bPq")
+	rightAt := strings.Index(out, "\x1b[5;16H"+margin+" ")
+	belowAt := strings.Index(out, "\x1b[7;12H"+margin)
+	if imgAt < 0 || rightAt < 0 || belowAt < 0 {
+		t.Fatalf("margin repaint missing from %q", out)
+	}
+	if !(imgAt < rightAt && imgAt < belowAt) {
+		t.Errorf("margin repaint must follow the image: img=%d right=%d below=%d", imgAt, rightAt, belowAt)
+	}
+	if !strings.Contains(out[belowAt:], "     \x1b[0m") {
+		t.Error("bottom margin does not cover the image's columns plus the corner cell")
+	}
+}
+
+// A margin colour change (selection focus, mention tint) must repaint the
+// avatar even though its image and slot are unchanged.
+func TestSixelPainter_MarginChangeRepaints(t *testing.T) {
+	p := NewSixelPainter()
+	first := pl("a", 5, 12, 2, 4)
+	first.MarginSGR = "\x1b[48;2;1;2;3m"
+	applyPlan(t, p, []SixelPlacement{first}, "", false)
+
+	second := first
+	second.MarginSGR = "\x1b[48;2;4;5;6m"
+	plan := p.Plan([]SixelPlacement{second}, "", false)
+	// Same footprint: the repaint covers the old pixels, no erase (the
+	// erase would flicker one frame before the paint under synchronized
+	// output).
+	if plan.Painted != 1 || plan.Erased != 0 {
+		t.Fatalf("painted=%d erased=%d after a margin change, want 1/0", plan.Painted, plan.Erased)
+	}
+	if !strings.Contains(string(plan.Bytes), second.MarginSGR) {
+		t.Errorf("plan does not paint the new margin colour: %q", plan.Bytes)
+	}
+}
+
 // The whole point: an unchanged placement must not be re-emitted. This is
 // what stopped the per-frame 283KB flood.
 func TestSixelPainter_UnchangedPlacementNotRepainted(t *testing.T) {
@@ -105,8 +152,48 @@ func TestSixelPainter_ContentChangeRepaints(t *testing.T) {
 	applyPlan(t, p, []SixelPlacement{pl("a", 5, 12, 4, 20)}, "", false)
 
 	plan := p.Plan([]SixelPlacement{pl("b", 5, 12, 4, 20)}, "", false)
-	if plan.Painted != 1 || plan.Erased != 1 {
-		t.Errorf("painted=%d erased=%d on content change, want 1/1", plan.Painted, plan.Erased)
+	// Same footprint: the repaint covers the old pixels, no erase.
+	if plan.Painted != 1 || plan.Erased != 0 {
+		t.Errorf("painted=%d erased=%d on content change, want 1/0", plan.Painted, plan.Erased)
+	}
+	if len(plan.Erase) != 0 {
+		t.Errorf("sixel content change emitted an erase: %q", plan.Erase)
+	}
+}
+
+// A different image taking over a kitty placement's slot must still
+// emit the old image's explicit delete: painting a new image ID at the
+// slot does not remove the old image's placement on WezTerm, so
+// skipping the erase would leave the old pixels alive under the new
+// ones, and removing the newest image would reveal an older one.
+func TestSixelPainter_SameSlotKittyReplacementStillDeletes(t *testing.T) {
+	p := NewSixelPainter()
+	applyPlan(t, p, []SixelPlacement{kittyPl("a", 3, 4)}, "", false)
+
+	plan := p.Plan([]SixelPlacement{kittyPl("b", 3, 4)}, "", false)
+	if got, want := string(plan.Erase), "\x1b_Gdel-a\x1b\\"; got != want {
+		t.Fatalf("same-slot kitty replacement erase = %q, want %q", got, want)
+	}
+	if plan.Painted != 1 {
+		t.Fatalf("painted=%d, want the replacement painted", plan.Painted)
+	}
+}
+
+// The same holds when the repaint comes through the volatile path (a
+// touched slot): the delete goes out even though the paint would cover
+// the slot's cells.
+func TestSixelPainter_VolatileKittyReplacementStillDeletes(t *testing.T) {
+	p := NewSixelPainter()
+	applyPlan(t, p, []SixelPlacement{kittyPl("a", 3, 4)}, "", false)
+
+	volatile := kittyPl("b", 3, 4)
+	volatile.Volatile = true
+	plan := p.Plan([]SixelPlacement{volatile}, "", false)
+	if got, want := string(plan.Erase), "\x1b_Gdel-a\x1b\\"; got != want {
+		t.Fatalf("volatile kitty replacement erase = %q, want %q", got, want)
+	}
+	if plan.Painted != 1 {
+		t.Fatalf("painted=%d, want the replacement painted", plan.Painted)
 	}
 }
 
@@ -160,8 +247,11 @@ func TestSixelPainter_GuardChangeForcesRepaint(t *testing.T) {
 	after := pl("a", 5, 12, 4, 20)
 	after.Guard = "frame-2" // same image, same slot, rewritten underneath
 	plan := p.Plan([]SixelPlacement{after}, "", false)
-	if plan.Painted != 1 || plan.Erased != 1 {
-		t.Errorf("painted=%d erased=%d after an underlying rewrite, want 1/1", plan.Painted, plan.Erased)
+	// The repaint covers the old pixels; the erase is skipped — with
+	// synchronized output the erase would apply a frame before the
+	// paint and flicker.
+	if plan.Painted != 1 || plan.Erased != 0 {
+		t.Errorf("painted=%d erased=%d after an underlying rewrite, want 1/0", plan.Painted, plan.Erased)
 	}
 }
 
@@ -178,6 +268,61 @@ func TestSixelPainter_StableGuardStaysQuiet(t *testing.T) {
 	if plan.Painted != 0 || plan.Erased != 0 || len(plan.Bytes) != 0 || len(plan.Erase) != 0 {
 		t.Errorf("painted=%d erased=%d bytes=%d erase=%d with an unchanged guard, want all zero",
 			plan.Painted, plan.Erased, len(plan.Bytes), len(plan.Erase))
+	}
+}
+
+// A volatile placement is erased and repainted every frame even when the
+// placement is otherwise identical: the renderer erases the wide-char
+// lines under it on every flush, so the pixels never survive a frame.
+func TestSixelPainter_VolatilePlacementRepaintsEveryFrame(t *testing.T) {
+	p := NewSixelPainter()
+	want := pl("a", 5, 12, 2, 4)
+	want.Guard = "frame-1"
+	want.Volatile = true
+
+	applyPlan(t, p, []SixelPlacement{want}, "", false)
+	plan := p.Plan([]SixelPlacement{want}, "", false)
+	// The repaint covers the old pixels; the erase is skipped so the
+	// slot does not blank for a frame between the sync window's
+	// deferred erase and the after-window paint.
+	if plan.Painted != 1 || plan.Erased != 0 {
+		t.Fatalf("painted=%d erased=%d on an identical volatile frame, want 1/0", plan.Painted, plan.Erased)
+	}
+	if !strings.Contains(string(plan.Bytes), "\x1bPqa\x1b\\") {
+		t.Errorf("volatile repaint missing the payload: %q", plan.Bytes)
+	}
+}
+
+// When the replacement paint does NOT cover the old pixels (a smaller
+// footprint), the erase must still run or remnants of the old image
+// stay on screen beside the new one.
+func TestSixelPainter_SmallerRepaintStillErases(t *testing.T) {
+	p := NewSixelPainter()
+	old := pl("a", 5, 12, 4, 20)
+	applyPlan(t, p, []SixelPlacement{old}, "", false)
+
+	// same slot, but a footprint one row shorter
+	newer := pl("b", 5, 12, 3, 20)
+	plan := p.Plan([]SixelPlacement{newer}, "", false)
+	if plan.Painted != 1 || plan.Erased != 1 {
+		t.Errorf("painted=%d erased=%d shrinking in place, want 1/1", plan.Painted, plan.Erased)
+	}
+}
+
+// Once the rows stop being rewritten the placement settles: an unchanged
+// non-volatile frame paints nothing again.
+func TestSixelPainter_VolatilePlacementSettles(t *testing.T) {
+	p := NewSixelPainter()
+	hot := pl("a", 5, 12, 2, 4)
+	hot.Guard = "frame-1"
+	hot.Volatile = true
+	applyPlan(t, p, []SixelPlacement{hot}, "", false)
+
+	stable := pl("a", 5, 12, 2, 4)
+	stable.Guard = "frame-1"
+	plan := p.Plan([]SixelPlacement{stable}, "", false)
+	if plan.Painted != 0 || plan.Erased != 0 {
+		t.Errorf("painted=%d erased=%d after the volatility lifts, want 0/0", plan.Painted, plan.Erased)
 	}
 }
 
@@ -260,5 +405,154 @@ func TestSixelPainter_ForceDoesNotResurrectVanishedPlacement(t *testing.T) {
 	plan := p.Plan(nil, "", true)
 	if plan.Painted != 0 || plan.Erased != 1 {
 		t.Fatalf("force with empty want: painted=%d erased=%d, want 0/1", plan.Painted, plan.Erased)
+	}
+}
+
+// kittyPl is a placement that removes itself with its own bytes, like
+// the kitty direct placements of emulated mode.
+func kittyPl(key string, row, col int) SixelPlacement {
+	p := pl(key, row, col, 1, 2)
+	p.Erase = []byte("\x1b_Gdel-" + key + "\x1b\\")
+	return p
+}
+
+// A placement with Erase bytes is removed with them, not with ECH: on
+// WezTerm ECH does not remove a kitty image that has a placement ID,
+// and ECH would also paint the pane background over a reaction pill.
+func TestSixelPainter_ErasesWithPlacementEraseBytes(t *testing.T) {
+	p := NewSixelPainter()
+	applyPlan(t, p, []SixelPlacement{kittyPl("a", 3, 4)}, "\x1b[48;2;1;2;3m", false)
+	plan := applyPlan(t, p, nil, "\x1b[48;2;1;2;3m", false)
+	if got, want := string(plan.Erase), "\x1b_Gdel-a\x1b\\"; got != want {
+		t.Fatalf("erase = %q, want exactly the placement's Erase bytes %q", got, want)
+	}
+}
+
+func TestFrameOutput_RepaintOnScrollForcesRepaintWhenDiffMovesLines(t *testing.T) {
+	var raw bytes.Buffer
+	frames := NewSixelFrameStore()
+	out := NewFrameOutput(&raw, frames)
+	want := []SixelPlacement{kittyPl("a", 3, 4)}
+
+	publish := func(repaintOnScroll bool) uint64 {
+		return frames.Publish(SixelFrame{Placements: want, RepaintOnScroll: repaintOnScroll})
+	}
+	write := func(id uint64, body string) string {
+		t.Helper()
+		raw.Reset()
+		if _, err := out.Write(markedFlush("slk", id, body)); err != nil {
+			t.Fatal(err)
+		}
+		return raw.String()
+	}
+
+	write(publish(true), "first")
+	if got := write(publish(true), "plain diff"); strings.Contains(got, "\x1bPqa") {
+		t.Fatalf("unchanged placement repainted without a scroll: %q", got)
+	}
+	got := write(publish(true), "\x1b[2;20r\x1b[1Sscrolled\x1b[r")
+	del, scroll, paint := strings.Index(got, "\x1b_Gdel-a"), strings.Index(got, "\x1b[1S"), strings.Index(got, "\x1bPqa")
+	if del < 0 || paint < 0 || !(del < scroll && scroll < paint) {
+		t.Fatalf("scrolled frame: want delete, then the scroll, then the paint; got %q", got)
+	}
+	if got := write(publish(false), "\x1b[1Sscrolled"); strings.Contains(got, "\x1bPqa") {
+		t.Fatalf("frame without RepaintOnScroll repainted on a scroll: %q", got)
+	}
+}
+
+// A write that clears the screen or moves lines with no frame plan
+// applied (bubbletea re-entering the alternate screen after the external
+// editor, or a flush whose frame id was already taken) leaves the images
+// somewhere the painter does not know about, so the next frame repaints.
+func TestFrameOutput_RepaintOnScrollAfterMoveWithoutPlan(t *testing.T) {
+	want := []SixelPlacement{kittyPl("a", 3, 4)}
+	for _, tc := range []struct {
+		name string
+		miss func(out *FrameOutput, stale uint64) error
+	}{
+		{"unmarked alternate screen", func(out *FrameOutput, _ uint64) error {
+			_, err := out.Write([]byte("\x1b[?1049h\x1b[2J"))
+			return err
+		}},
+		{"stale frame id", func(out *FrameOutput, stale uint64) error {
+			_, err := out.Write(markedFlush("slk", stale, "\x1b[2Jredrawn"))
+			return err
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var raw bytes.Buffer
+			frames := NewSixelFrameStore()
+			out := NewFrameOutput(&raw, frames)
+			first := frames.Publish(SixelFrame{Placements: want, RepaintOnScroll: true})
+			if _, err := out.Write(markedFlush("slk", first, "first")); err != nil {
+				t.Fatal(err)
+			}
+			if err := tc.miss(out, first); err != nil {
+				t.Fatal(err)
+			}
+			raw.Reset()
+			next := frames.Publish(SixelFrame{Placements: want, RepaintOnScroll: true})
+			if _, err := out.Write(markedFlush("slk", next, "plain diff")); err != nil {
+				t.Fatal(err)
+			}
+			if !strings.Contains(raw.String(), "\x1bPqa") {
+				t.Fatalf("frame after the missed clear did not repaint: %q", raw.String())
+			}
+			raw.Reset()
+			again := frames.Publish(SixelFrame{Placements: want, RepaintOnScroll: true})
+			if _, err := out.Write(markedFlush("slk", again, "plain diff")); err != nil {
+				t.Fatal(err)
+			}
+			if strings.Contains(raw.String(), "\x1bPqa") {
+				t.Fatalf("repaint repeated after it was done: %q", raw.String())
+			}
+		})
+	}
+}
+
+// Without RepaintOnScroll (sixel) an unmarked clear changes nothing.
+func TestFrameOutput_NoRepaintOnScrollIgnoresMoveWithoutPlan(t *testing.T) {
+	var raw bytes.Buffer
+	frames := NewSixelFrameStore()
+	out := NewFrameOutput(&raw, frames)
+	want := []SixelPlacement{kittyPl("a", 3, 4)}
+	if _, err := out.Write(markedFlush("slk", frames.Publish(SixelFrame{Placements: want}), "first")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := out.Write([]byte("\x1b[?1049h\x1b[2J")); err != nil {
+		t.Fatal(err)
+	}
+	raw.Reset()
+	if _, err := out.Write(markedFlush("slk", frames.Publish(SixelFrame{Placements: want}), "plain diff")); err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(raw.String(), "\x1bPqa") {
+		t.Fatalf("sixel frame repainted after an unmarked clear: %q", raw.String())
+	}
+}
+
+func TestDiffMovesLines(t *testing.T) {
+	cases := []struct {
+		diff string
+		want bool
+	}{
+		{"\x1b[3S", true},     // SU
+		{"\x1b[T", true},      // SD
+		{"\x1b[2L", true},     // IL
+		{"\x1b[M", true},      // DL
+		{"\x1b[5;20r", true},  // DECSTBM
+		{"\x1b[2J", true},     // ED
+		{"\x1b[?1049h", true}, // alternate screen
+		{"\x1b[?1049l", true},
+		{"\x1b[5;7H\x1b[38;2;1;2;3mtext\x1b[0m", false}, // CUP, SGR
+		{"\x1b[K\x1b[3X\x1b[2P\x1b[4@", false},          // EL, ECH, DCH, ICH stay on their line
+		{"\x1b[?2026h\x1b[?25l\x1b[?2026l", false},      // other private modes
+		{"\x1b[?1;2;3S", false},                         // XTSMGRAPHICS, not SU
+		{"no escapes at all", false},
+	}
+	for _, tc := range cases {
+		if got := diffMovesLines([]byte(tc.diff)); got != tc.want {
+			t.Errorf("diffMovesLines(%q) = %v, want %v", tc.diff, got, tc.want)
+		}
 	}
 }

@@ -145,6 +145,12 @@ func TestProbeSixel_ReadsReply(t *testing.T) {
 // The poll-based production path (real *os.File) must reach the same
 // answer as the goroutine fallback, and must not leave a reader behind
 // that steals bytes from bubbletea afterwards (the issue #50 hazard).
+//
+// The reply is written after a short delay rather than up front: the
+// probe now drains pending input before its query, and a reply queued
+// BEFORE the probe counts as stale debris to discard — exactly what
+// protects the real terminal, where only the probe's own query can
+// produce a reply.
 func TestProbeSixel_PollPathOnRealPipe(t *testing.T) {
 	skipPipeProbeOnWindows(t)
 	pr, pw, err := os.Pipe()
@@ -154,9 +160,10 @@ func TestProbeSixel_PollPathOnRealPipe(t *testing.T) {
 	defer pr.Close()
 	defer pw.Close()
 
-	if _, err := pw.Write([]byte("\x1b[?62;4;22c")); err != nil {
-		t.Fatalf("pipe write: %v", err)
-	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		pw.Write([]byte("\x1b[?62;4;22c"))
+	}()
 	var w bytes.Buffer
 	if ok := ProbeSixel(&w, pr, time.Second); !ok {
 		t.Fatal("expected sixel-capable DA1 reply to be recognized")
@@ -176,11 +183,83 @@ func TestProbeSixel_PollPathOnRealPipe(t *testing.T) {
 	}
 }
 
+// Regression: stale debris sitting in the input queue when the probe
+// starts — here a complete DA1 reply that lacks the sixel attribute,
+// the 9-byte shape the failing capture read — must not end the scan.
+// The drain discards it, and the terminal's real answer (which only
+// arrives in response to the probe's own query) decides.
+func TestProbeSixel_DrainsStaleReplyBeforeQuery(t *testing.T) {
+	skipPipeProbeOnWindows(t)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+
+	if _, err := pw.Write([]byte("\x1b[?62;22c")); err != nil {
+		t.Fatalf("pipe write: %v", err)
+	}
+	go func() {
+		time.Sleep(50 * time.Millisecond)
+		pw.Write([]byte("\x1b[?62;4;22;28;52c"))
+	}()
+
+	var w bytes.Buffer
+	if !ProbeSixel(&w, pr, time.Second) {
+		t.Fatal("stale debris must not defeat the probe; the real answer advertises sixel")
+	}
+}
+
+// A stale reply alone (no real answer follows) still fails the probe,
+// with the drain having removed it before the query: the poll waits out
+// the timeout on a quiet queue.
+func TestProbeSixel_StaleReplyAloneFails(t *testing.T) {
+	skipPipeProbeOnWindows(t)
+	pr, pw, err := os.Pipe()
+	if err != nil {
+		t.Fatalf("os.Pipe: %v", err)
+	}
+	defer pr.Close()
+	defer pw.Close()
+
+	if _, err := pw.Write([]byte("\x1b[?62;22c")); err != nil {
+		t.Fatalf("pipe write: %v", err)
+	}
+	var w bytes.Buffer
+	if ProbeSixel(&w, pr, 100*time.Millisecond) {
+		t.Fatal("a terminal whose only reply lacks sixel must not be upgraded")
+	}
+}
+
 type blockingReader struct{}
 
 func (blockingReader) Read(p []byte) (int, error) {
 	time.Sleep(time.Hour)
 	return 0, nil
+}
+
+// The emulated-placement probe is a query: WezTerm answers it, and it
+// stores and draws nothing, unlike ProbeKittyGraphics' a=T upload.
+func TestProbeKittyQuery_SendsQuery(t *testing.T) {
+	t.Setenv("TMUX", "")
+	var w bytes.Buffer
+	if ProbeKittyQuery(&w, blockingReader{}, 50*time.Millisecond) {
+		t.Error("expected probe to fail on timeout")
+	}
+	got := w.String()
+	if !strings.HasPrefix(got, "\x1b_Ga=q,") || strings.Contains(got, "a=T") {
+		t.Errorf("want an a=q query, got %q", got)
+	}
+}
+
+func TestProbeKittyQuery_AcceptsOK(t *testing.T) {
+	t.Setenv("TMUX", "")
+	var w bytes.Buffer
+	reply := strings.NewReader("\x1b_Gi=9999;OK\x1b\\")
+	if !ProbeKittyQuery(&w, reply, time.Second) {
+		t.Error("expected the OK reply to pass the probe")
+	}
 }
 
 // skipPipeProbeOnWindows skips a test that hands a probe an os.Pipe. On
@@ -191,5 +270,59 @@ func skipPipeProbeOnWindows(t *testing.T) {
 	t.Helper()
 	if runtime.GOOS == "windows" {
 		t.Skip("the Windows poll path reads console input, which a pipe is not")
+	}
+}
+
+func TestProbeDECRQM_SendsQueryAndParsesReply(t *testing.T) {
+	cases := []struct {
+		name      string
+		reply     string
+		wantValue int
+		wantOK    bool
+	}{
+		{"set", "\x1b[?2027;1$y", 1, true},
+		{"permanently set", "\x1b[?2027;3$y", 3, true},
+		{"reset", "\x1b[?2027;2$y", 2, true},
+		{"permanently reset", "\x1b[?2027;4$y", 4, true},
+		{"not recognized", "\x1b[?2027;0$y", 0, true},
+		{"other mode answered first", "\x1b[?2026;1$y\x1b[?2027;1$y", 1, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var w bytes.Buffer
+			r := strings.NewReader(tc.reply)
+			value, ok := ProbeDECRQM(&w, r, 2027, time.Second)
+			if !bytes.Contains(w.Bytes(), []byte("\x1b[?2027$p")) {
+				t.Errorf("query written = %q, want the DECRQM 2027 query", w.String())
+			}
+			if !ok || value != tc.wantValue {
+				t.Errorf("ProbeDECRQM = (%d, %v), want (%d, %v)", value, ok, tc.wantValue, tc.wantOK)
+			}
+		})
+	}
+}
+
+func TestProbeDECRQM_TimeoutFails(t *testing.T) {
+	var w bytes.Buffer
+	if _, ok := ProbeDECRQM(&w, blockingReader{}, 2027, 50*time.Millisecond); ok {
+		t.Error("silent terminal reported ok")
+	}
+	if !bytes.Contains(w.Bytes(), []byte("\x1b[?2027$p")) {
+		t.Errorf("query written = %q, want the DECRQM 2027 query", w.String())
+	}
+}
+
+func TestScanForModeReport_IncompleteStaysWaiting(t *testing.T) {
+	if scanForModeReport([]byte("\x1b[?2027;1$"), 2027) {
+		t.Error("incomplete reply (missing y) reported complete")
+	}
+	if scanForModeReport([]byte("\x1b[?2027;"), 2027) {
+		t.Error("reply without a value reported complete")
+	}
+	if scanForModeReport([]byte("\x1b[?2026;1$y"), 2027) {
+		t.Error("another mode's reply reported as 2027's")
+	}
+	if !scanForModeReport([]byte("\x1b[?2027;3$y"), 2027) {
+		t.Error("complete reply not recognized")
 	}
 }

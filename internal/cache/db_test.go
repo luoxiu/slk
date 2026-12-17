@@ -593,3 +593,156 @@ func TestSchema_FreshDBHasNoUnreadCountColumn(t *testing.T) {
 		}
 	}
 }
+
+// TestNew_CapsPoolConnectionsForDiskDatabases: database/sql opens an
+// unbounded number of connections by default. The pure-Go sqlite
+// driver serialises every 16-bit atomic load (each WAL hash-index
+// probe in walFindFrame) through one process-wide mutex, so N
+// goroutines querying at once do not run N times faster: they fight
+// over that mutex. Profiled at ~3 cores of lock contention with a
+// 1,000-thread subscriptions list and a 40k-frame WAL. Bound the pool
+// the way internal/matrix/db.go already does.
+func TestNew_CapsPoolConnectionsForDiskDatabases(t *testing.T) {
+	db, err := New(filepath.Join(t.TempDir(), "pool.db"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer db.Close()
+
+	if got := db.conn.Stats().MaxOpenConnections; got != maxOpenConns {
+		t.Errorf("MaxOpenConnections = %d, want %d (0 means unbounded)", got, maxOpenConns)
+	}
+}
+
+// TestNew_SetsJournalSizeLimitOnAllPoolConnections: without a
+// journal_size_limit the -wal file keeps its high-water mark forever
+// after a checkpoint restarts it (observed: 172 MB WAL beside a 50 MB
+// database). Like busy_timeout it is per-connection, so it must come
+// from the DSN.
+func TestNew_SetsJournalSizeLimitOnAllPoolConnections(t *testing.T) {
+	db, err := New(filepath.Join(t.TempDir(), "jsl.db"))
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	defer db.Close()
+
+	ctx := context.Background()
+	const N = 4
+	conns := make([]*sql.Conn, 0, N)
+	for i := 0; i < N; i++ {
+		c, err := db.conn.Conn(ctx)
+		if err != nil {
+			t.Fatalf("Conn[%d]: %v", i, err)
+		}
+		conns = append(conns, c)
+	}
+	for i, c := range conns {
+		var limit int64
+		if err := c.QueryRowContext(ctx, "PRAGMA journal_size_limit").Scan(&limit); err != nil {
+			t.Fatalf("conn %d PRAGMA journal_size_limit: %v", i, err)
+		}
+		if limit != 67108864 {
+			t.Errorf("conn %d journal_size_limit = %d, want 67108864 (64 MiB; -1 means the WAL file is never truncated)", i, limit)
+		}
+		c.Close()
+	}
+}
+
+func indexNames(t *testing.T, db *DB) map[string]bool {
+	t.Helper()
+	rows, err := db.conn.Query(`SELECT name FROM sqlite_master WHERE type = 'index' AND tbl_name = 'messages'`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer rows.Close()
+	names := map[string]bool{}
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			t.Fatal(err)
+		}
+		names[name] = true
+	}
+	if err := rows.Err(); err != nil {
+		t.Fatal(err)
+	}
+	return names
+}
+
+func TestNew_DoesNotCreateLegacyThreadIndex(t *testing.T) {
+	db, err := New(":memory:")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+
+	got := indexNames(t, db)
+	if got["idx_messages_thread"] {
+		t.Error("a new database has idx_messages_thread; idx_messages_thread_ts replaces it")
+	}
+	if !got["idx_messages_thread_ts"] {
+		t.Error("a new database lacks idx_messages_thread_ts")
+	}
+}
+
+// idx_messages_thread was replaced by idx_messages_thread_ts. Databases made
+// by older versions still carry it, and must end up with only the new one.
+func TestMigrate_DropsLegacyThreadIndex(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		setup []string
+	}{
+		{"before idx_messages_thread_ts existed", []string{
+			`DROP INDEX IF EXISTS idx_messages_thread_ts`,
+			`CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_ts, channel_id)`,
+		}},
+		{"with both indexes", []string{
+			`CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_ts, channel_id)`,
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			path := filepath.Join(t.TempDir(), "old.db")
+			func() {
+				db, err := New(path)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer db.Close()
+				for _, stmt := range tc.setup {
+					if _, err := db.conn.Exec(stmt); err != nil {
+						t.Fatalf("%s: %v", stmt, err)
+					}
+				}
+			}()
+
+			// The second open must leave the same result and not touch the schema.
+			var version int
+			for i := 1; i <= 2; i++ {
+				func() {
+					db, err := New(path)
+					if err != nil {
+						t.Fatalf("open %d: %v", i, err)
+					}
+					defer db.Close()
+
+					var v int
+					if err := db.conn.QueryRow(`PRAGMA schema_version`).Scan(&v); err != nil {
+						t.Fatal(err)
+					}
+					if i == 2 && v != version {
+						t.Errorf("reopening a migrated database changed the schema (schema_version %d -> %d)", version, v)
+					}
+					version = v
+
+					got := indexNames(t, db)
+					if got["idx_messages_thread"] {
+						t.Errorf("open %d: idx_messages_thread is still there", i)
+					}
+					if !got["idx_messages_thread_ts"] {
+						t.Errorf("open %d: idx_messages_thread_ts is missing", i)
+					}
+				}()
+			}
+		})
+	}
+}

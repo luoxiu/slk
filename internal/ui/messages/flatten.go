@@ -4,6 +4,7 @@ import (
 	"regexp"
 	"strings"
 
+	"github.com/gammons/slk/internal/slackurl"
 	"github.com/gammons/slk/internal/usergroups"
 )
 
@@ -13,8 +14,9 @@ import (
 // <@UID> mentions, but search.messages snippets can carry the labeled
 // form, and <!here>-style broadcasts appear in snippets as raw tokens.
 var (
-	userMentionWithLabelRe = regexp.MustCompile(`<@([A-Z0-9]+)\|([^>]+)>`)
-	specialMentionRe       = regexp.MustCompile(`<!(here|channel|everyone)(?:\|[^>]*)?>`)
+	// anyUserMentionRe matches <@U…> with or without a |name label.
+	anyUserMentionRe = regexp.MustCompile(`<@([A-Z0-9]+)(?:\|([^>]+))?>`)
+	specialMentionRe = regexp.MustCompile(`<!(here|channel|everyone)(?:\|[^>]*)?>`)
 	// Usergroup mentions: <!subteam^SID|@label> or bare <!subteam^SID>.
 	// Group 1 is the ID; group 2 is the optional label (conventionally
 	// already "@"-prefixed on the wire, but not guaranteed).
@@ -40,6 +42,7 @@ func usergroupDisplay(groups map[string]string, id, label string) string {
 //	<#C1>            -> #name via resolveChannel, or #C1 when unknown
 //	<url|label>      -> label
 //	<url>            -> url (mailto: scheme dropped from display)
+//	<slack://user?…|@Ada> -> @Ada (unlabeled: @name / #name via the resolvers)
 //	<!here> etc.     -> @here / @channel / @everyone
 //	<!subteam^S1|@eng> -> @eng (unlabeled form -> @group)
 //	<!date^..|fall>  -> local-formatted date (fallback on malformed)
@@ -65,14 +68,17 @@ func FlattenMrkdwnWithUserGroups(text string, resolveUser, resolveChannel func(i
 		url := linkBareRe.FindStringSubmatch(match)[1]
 		return strings.TrimPrefix(url, "mailto:")
 	})
-
-	// Labeled user mentions before bare ones: userMentionRe's
-	// ([A-Z0-9]+) would otherwise stop at the `|` and not match.
-	text = userMentionWithLabelRe.ReplaceAllStringFunc(text, func(match string) string {
-		return "@" + userMentionWithLabelRe.FindStringSubmatch(match)[2]
+	text = slackurl.DeepLinkTokenRe.ReplaceAllStringFunc(text, func(match string) string {
+		parts := slackurl.DeepLinkTokenRe.FindStringSubmatch(match)
+		return slackurl.DeepLinkLabel(parts[1], parts[2], resolveUser, resolveChannel)
 	})
-	text = userMentionRe.ReplaceAllStringFunc(text, func(match string) string {
-		id := userMentionRe.FindStringSubmatch(match)[1]
+
+	text = anyUserMentionRe.ReplaceAllStringFunc(text, func(match string) string {
+		groups := anyUserMentionRe.FindStringSubmatch(match)
+		id, label := groups[1], groups[2]
+		if label != "" {
+			return "@" + label
+		}
 		if resolveUser != nil {
 			if name, ok := resolveUser(id); ok && name != "" {
 				return "@" + name

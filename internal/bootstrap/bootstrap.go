@@ -247,6 +247,11 @@ type Result struct {
 	// through rather than dropped.
 	LegacyMutedRaw string
 
+	// ChannelSort and BoostUnreads are the user's sidebar sort prefs
+	// (see boot.Prefs).
+	ChannelSort  string
+	BoostUnreads bool
+
 	// Counts is the unread state. It is the zero value when
 	// client.counts failed, which on its own is not distinguishable
 	// from a workspace with nothing unread — hence CountsOK.
@@ -359,7 +364,11 @@ type Deps struct {
 // Only two things: a nil required dependency, and client.userBoot.
 // userBoot is fatal because every step below it is keyed by what it
 // returned — there is no workspace without a self, a team and a
-// conversation list, so there is nothing to degrade to.
+// conversation list, so there is nothing to degrade to. The one
+// degradation lives upstream of Run rather than inside it: an
+// Enterprise Grid member-workspace token cannot call userBoot at all,
+// and cmd/slk's bootAdapter synthesizes a result for that session
+// shape before the failure reaches here (see gridMemberBoot there).
 //
 // Everything else degrades and is logged:
 //
@@ -418,6 +427,8 @@ func Run(ctx context.Context, deps Deps) (*Result, error) {
 		EmojiCacheTS:     bootRes.EmojiCacheTS,
 		MutePrefsRaw:     bootRes.Prefs.AllNotificationsPrefs,
 		LegacyMutedRaw:   bootRes.Prefs.MutedChannels,
+		ChannelSort:      bootRes.Prefs.ChannelSort,
+		BoostUnreads:     bootRes.Prefs.BoostUnreads,
 	}
 
 	// Unread state. Non-fatal: badges are cosmetic and a workspace
