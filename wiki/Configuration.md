@@ -16,6 +16,16 @@ hide_deactivated_users = true   # hide deactivated people, as the Slack desktop
                                 # they are not offered in the channel finder,
                                 # the new-message picker or @ / # autocomplete.
                                 # Set false to show them again. See below.
+workspace_picker_vim_keys = false  # true: :ws opens navigating: j/k move,
+                                   # / starts filtering (esc clears it)
+image_loading = "trusted" # which message images load without asking:
+                          #   trusted: Slack-hosted (files.slack.com, *.slack-edge.com)
+                          #            and trusted_image_hosts load; others wait for I
+                          #   confirm: every message image waits for I
+                          #   off:     never load message images; they stay links
+                          # Avatars and custom emoji are not affected.
+trusted_image_hosts = []  # extra hosts (and their subdomains) to load in "trusted"
+                          # mode, https only, e.g. ["githubassets.com"]
 
 [appearance]
 theme = "dracula"
@@ -33,11 +43,19 @@ transparent_background = false  # true: panes, sidebar, rail, status bar and the
 timestamp_format = "3:04 PM"
 show_avatars = true      # false hides the avatars beside messages
 thread_avatars = true    # false hides them in the thread pane (needs show_avatars)
+show_workspace_rail = true  # false starts with the workspace rail hidden (Ctrl+g
+                            # toggles it); never drawn with one workspace
 image_protocol = "auto"   # auto | kitty | sixel | halfblock | off
+kitty_placement = "auto"  # auto | native | emulated: who places kitty images.
+                          # auto = emulated on WezTerm (no unicode
+                          # placeholders), native elsewhere. Native under
+                          # tmux and zellij. See Terminal Compatibility.
 max_image_rows = 20       # cap inline image height in terminal rows
 reply_avatars = false     # true: Slack-style reply row, repliers' avatars + "N replies"
                           # (avatars need show_avatars and kitty graphics)
 colored_usernames = false # color each user's name by ID hash (Slack-style)
+click_opens_thread = true # false: clicking a message only selects it (Enter
+                          # still opens the thread)
 compact = false           # compact, IRC-like style (less padding, username on same line as messages, no avatars except repliers)
                           # Similar to Slack's "Compact Theme"
 
@@ -51,10 +69,12 @@ enabled = true
 on_mention = true
 on_dm = true
 on_keyword = ["deploy", "incident"]
+on_thread_reply = false    # true: notify for replies in threads you're subscribed to
+on_active_channel = false  # true: still notify for the channel you're viewing
 quiet_hours = "22:00-08:00"   # planned
 
 # notify_command (optional): run INSTEAD of the built-in OS notification for any
-# message that would notify (DM / mention / keyword). Executed via `sh -c` with
+# message that would notify (DM / mention / keyword / thread reply). Executed via `sh -c` with
 # $SLK_TITLE and $SLK_BODY set, so you can route notifications through your own
 # tooling (terminal-notifier, a multiplexer's notifier, mako, ...). Values are
 # passed via the environment, so message text can't inject shell syntax.
@@ -69,6 +89,9 @@ quiet_hours = "22:00-08:00"   # planned
 # Executed via `sh -c` with:
 #   $SLK_UNREAD        unread channels in the active workspace (mute-filtered)
 #   $SLK_OTHER_UNREAD  other workspaces with unread channels (mute-filtered) or threads
+#   $SLK_MENTIONS      mentions, @here/@channel and unread DM messages in the
+#                      active workspace (the sidebar's mention badges added
+#                      up, muted channels included)
 #   $SLK_WORKSPACE     active workspace name
 #   $SLK_TITLE         the window-title string, e.g. "slk SW (3) +1"
 # status_command = 'my-statusbar --slack-unread "$SLK_UNREAD"'
@@ -84,8 +107,16 @@ quiet_hours = "22:00-08:00"   # planned
 
 [sidebar]
 right_align_badges = false  # true: mention badges at the right end of the row (Slack),
-                            # and the Threads and Activity counts as red badges there
+                            # and the Threads, Drafts and Activity counts as red badges there
 channel_indent = 0          # cells to indent the rows under each section header (0-6)
+hide_inactive_after_days = 30  # auto-hide conversations not read for this many days;
+                               # 0 shows them all (the active channel and unread ones stay)
+sort_dms_by_recency = true  # true: order DMs and group DMs by recent activity (unread
+                            # first), as Slack does; the Direct Messages header's ⇅/A-Z
+                            # control toggles it for the session
+sort_channels = "auto"      # "recent": order channels by recent activity, "alphabetical":
+                            # by name, "auto": as your Slack sidebar setting says (unread
+                            # first when Slack's "show unreads at the top" is on)
 slack_style = false         # true: Slack's look: no ▾ on open sections, plain headers,
                             # no unread dot (bold only), names sorted ignoring punctuation
 private_glyph = "◆"         # glyph before private channels, e.g. a lock your font has
@@ -98,6 +129,11 @@ start_collapsed = false     # true: every section starts collapsed (Space/Enter
                             # on a header expands it until slk restarts)
 show_unread_in_collapsed = false  # true: a collapsed section still lists its
                                   # unread channels (and the open one)
+enter_keeps_focus = false   # true: Enter opens a conversation (or Threads,
+                            # Drafts, Activity, or a workspace in the rail) but keeps
+                            # focus in the list, to skim with j/k; l moves on.
+                            # Enter on a message opens its thread and keeps focus on
+                            # the messages, when the thread fits beside them
 
 [compose]
 editor = "nvim"   # Ctrl+E editor, used when $VISUAL and $EDITOR are unset
@@ -106,14 +142,27 @@ editor = "nvim"   # Ctrl+E editor, used when $VISUAL and $EDITOR are unset
 # work from an empty composer; Ctrl+W, Ctrl+H and Ctrl+K keep deleting text.
 stay_in_insert_after_send = true
 
+# Give the composer a vi normal mode: Esc keeps focus in the composer for vi
+# editing (dd, cw, ciw, u, ...) and a second Esc leaves it. An empty composer
+# still leaves on the first Esc. Default false. See Keybindings.
+vim_mode = false
+
+# Make the composer's unsent text Slack's own draft for the conversation:
+# saved while you type, restored when you open the conversation (on any
+# device), marked sent when you send. Also enables :drafts. Default true.
+sync_drafts = true
+
 [sidebar]
 mention_pills = false   # true: "↑/↓ Unread mentions" pills while a mentioned
                         # channel is scrolled out of view (click to reach it)
 
 [cache]
-message_retention_days = 30
-max_db_size_mb = 500
+message_retention_days = 30   # not implemented: cached messages are never
+                              # pruned by age
+max_db_size_mb = 500          # not implemented: cache.db has no size limit
 max_image_cache_mb = 200
+identity_ttl_days = 7   # refetch a cached user/bot name and avatar this many
+                        # days after it was resolved; 0 = never refresh
 
 [marks]
 # Vim-style marks. Lowercase marks (ma..mz) are session-only and
@@ -142,10 +191,21 @@ order = 1
 # within the section. Lower numbers sort higher. Entries without a
 # suffix fall after annotated ones, alphabetically.
 # This syntax is only honored when use_slack_sections = false;
-# in Slack-native mode, channels sort alphabetically within each section.
+# in Slack-native mode, channels follow [sidebar] sort_channels.
 [sections.Engineering]
 channels = ["eng-general:1", "eng-alerts:2", "eng-*"]
 order = 2
+collapsed = true                # start this section collapsed
+
+# The built-in sections ("Channels", "Direct Messages", "Apps") take
+# the same keys, without channels. order places one among the sections
+# above; built-ins without an order come last, in that order:
+# Direct Messages, Apps, Channels. collapsed sets whether a section
+# starts collapsed, over start_collapsed and the built-in default
+# (Channels and Apps collapsed); toggling a header still wins.
+[sections."Channels"]
+order = 0                       # before Alerts
+collapsed = false
 
 # Per-workspace settings: keyed by a slug you choose at --add-workspace
 # time. team_id ties the slug to the underlying Slack workspace.
@@ -155,6 +215,7 @@ order   = 1                     # rail position; 1-based, used by 1-9 keys
 theme   = "dracula"             # overrides [appearance].theme
 use_slack_sections = false      # this workspace uses [sections.*] globs;
                                 # other workspaces still use Slack sections
+default_channel = "general"     # see "Default channel" below
 
 [workspaces.work.sections.Alerts]
 channels = ["alerts", "*-alerts"]
@@ -177,6 +238,24 @@ accent = "#50C878"
 background = "#1A1A2E"
 text = "#E0E0E0"
 ```
+
+## Default channel
+
+`[workspaces.<key>] default_channel` names the channel slk opens the first
+time that workspace is shown in a session:
+
+- at startup, in place of the channel you last visited there;
+- on the first switch to the workspace, in place of the first channel in the
+  sidebar.
+
+Switching back later returns to the channel you were last viewing in that
+workspace, or to the default if that channel is gone. A Slack link opened from
+the channel finder still goes to its own channel.
+
+The name is matched as `/open` matches it: a leading `#`, case and accents are
+ignored, and only channels and private channels you are a member of match,
+never a DM. A name that matches nothing is ignored, and slk behaves as if the
+key were not set.
 
 ## Deactivated users
 
@@ -221,7 +300,11 @@ sections of their own fall back to the global table.
 
 ### Ordering channels within a section
 
-Channels sort alphabetically within each section, regardless of unread status.
+Channels sort alphabetically within each section, regardless of unread status,
+unless they sort by recent activity: `[sidebar] sort_channels = "recent"`, or
+`"auto"` (the default) when your Slack sidebar is set to sort by activity. Then
+the newest conversation comes first, and unread ones go to the top when Slack's
+"show unreads at the top" setting (`boost_unreads`) is on.
 Slack-native section order is preserved, so Starred stays where you placed it.
 Within Starred, channels stay ahead of people and apps, with each group sorted
 alphabetically.
@@ -230,7 +313,8 @@ Each entry in a section's `channels` list may carry an optional `:<N>`
 suffix where `N` is a non-negative integer. Channels matched by an
 annotated pattern sort ahead of channels matched by un-annotated
 patterns; among annotated channels, lower `N` wins; un-annotated
-channels sort alphabetically.
+channels sort alphabetically, or by recent activity under `sort_channels`.
+Annotated channels keep their place either way.
 
 ```toml
 [sections.Engineering]
@@ -240,11 +324,11 @@ order = 2
 
 In the example above, `#eng-general` is pinned to the top of the
 Engineering section, followed by `#eng-alerts`, followed by every
-other `eng-*` channel in alphabetical order.
+other `eng-*` channel in alphabetical (or recent activity) order.
 
 This syntax is only honored when `use_slack_sections = false` (or
 when Slack's section endpoint is unreachable and slk falls back to
-glob mode). In Slack-native mode, channels sort alphabetically within each
+glob mode). In Slack-native mode, channels follow `sort_channels` within each
 section and the `:<N>` suffix is ignored along with the rest of the
 `[sections.*]` block.
 
@@ -329,6 +413,13 @@ sidebar_selected_bg = "#333133" # selected sidebar row as a filled pill, no ▌
 sidebar_selected_fg = "#F8F8F8" # its text (default: sidebar_text)
 mention_badge_bg    = "#C01343" # mention-count badge (default: selection colours)
 mention_badge_fg    = "#FFFFFF"
+
+# A message that mentions you (directly, @here/@channel/@everyone, or a
+# usergroup you're in). Unset derives them from warning.
+self_mention_bg       = "#ECB22E" # the @mention itself (default: warning)
+self_mention_fg       = "#1D1C1D" # (default: background)
+mention_highlight_bg  = "#FEF6DE" # the whole message (default: warning mixed into background)
+mention_highlight_bar = "#ECB22E" # its left bar (default: warning)
 ```
 
 Every built-in theme now sets a channels-panel (sidebar) background that is
@@ -375,6 +466,48 @@ tells you the message was not found (a deleted thread reply opens its
 thread with nothing selected); the mark is kept either way. Marks
 are only removed when you remove them, with `:delmarks` or `Backspace`
 in the `:marks` overlay.
+
+## Hiding authors
+
+`:suppress` on a message hides its author's messages, in that
+conversation or in the whole workspace; `:suppressed` lists who is
+hidden and `Backspace` there stops hiding them. Both edit
+`config.toml`, where the rules are kept, one block each in the
+workspace's section. You can write them by hand too:
+
+```toml
+[workspaces.acme]
+team_id = "T01ACME"
+
+[[workspaces.acme.suppress]]
+author = "B01DEPLOYBOT"     # required: a user ID (U…/W…) or a bot ID (B…)
+note = "DeployBot"          # optional, for you; slk ignores it
+
+[[workspaces.acme.suppress]]
+author = "U02ALICE"
+channel = "C03RANDOM"       # omit to hide them everywhere in the workspace
+```
+
+IDs, not names, because names change: `:suppress` writes the right ID
+(and a `note`) for you. An author is the ID slk shows the message as
+from: a person's user ID, a bot that posts as a user by that user ID,
+and a bot that posts without one by its bot ID.
+
+A hidden author's messages and thread replies are not drawn, do not
+notify (even when they mention you), and do not mark their channel
+unread. They are still cached, and opening a channel still marks it read
+up to its newest message, hidden ones included. Search, the Activity
+view and reply counts are not filtered. Your own messages are never
+hidden.
+
+A channel that Slack already reported unread when slk connected stays
+unread until you open it, even if its only new messages are hidden.
+
+slk adds a rule by appending a block to the end of the file and removes
+one by deleting its block, leaving everything else as written. A rule
+written another way (an inline table) can only be removed by hand, and
+while a workspace's rules are an inline list (`suppress = [...]`) new
+ones have to be added to that list by hand too.
 
 ## Data paths (XDG)
 

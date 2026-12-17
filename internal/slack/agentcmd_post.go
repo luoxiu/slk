@@ -47,7 +47,7 @@ func decodeAgentResponse(method string, raw []byte, err error, out any) error {
 	if err != nil {
 		var rl *rateLimitError
 		if errors.As(err, &rl) {
-			return fmt.Errorf("%s: %w", method, &slack.RateLimitedError{RetryAfter: rl.retryAfter})
+			return fmt.Errorf("%s: %w", method, asSlackRateLimited(rl))
 		}
 		return err
 	}
@@ -119,6 +119,12 @@ func (c *Client) postMultipart(ctx context.Context, method string, fields []form
 		return nil, fmt.Errorf("reading %s response: %w", method, readErr)
 	}
 	return raw, nil
+}
+
+// asSlackRateLimited is postForm's 429 as slack-go's error, the one
+// WaitOutRateLimit waits out.
+func asSlackRateLimited(rl *rateLimitError) error {
+	return &slack.RateLimitedError{RetryAfter: rl.retryAfter}
 }
 
 // flexInt is a JSON number field of these undocumented endpoints

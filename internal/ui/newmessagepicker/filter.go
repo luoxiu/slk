@@ -1,6 +1,8 @@
 package newmessagepicker
 
 import (
+	"math"
+	"slices"
 	"sort"
 	"strings"
 )
@@ -12,14 +14,19 @@ import (
 //     0 = prefix on display name OR username
 //     1 = substring on display name OR username
 //     2 = subsequence on display name OR username
-//     Non-matchers are dropped.
+//     3 = no local match, but the server returned the user for
+//     exactly this query (AddRemote)
+//     Other non-matchers are dropped.
 //  2. Recency DESC.
-//  3. DisplayName ASC (case-insensitive).
+//  3. The server's order, for users it returned for this query.
+//  4. DisplayName ASC (case-insensitive).
 //
 // Empty query: include all users (minus self) sorted by Recency DESC
 // then DisplayName ASC.
 func (m *Model) filter() {
+	m.dropTyped()
 	m.filtered = m.filtered[:0]
+	defer m.addTyped()
 	q := strings.ToLower(m.query)
 
 	if q == "" {
@@ -46,7 +53,10 @@ func (m *Model) filter() {
 		}
 		tier, ok := matchTier(u, q)
 		if !ok {
-			continue
+			if m.rank(u.ID) == math.MaxInt {
+				continue
+			}
+			tier = 3
 		}
 		matches = append(matches, match{idx: i, tier: tier})
 	}
@@ -60,12 +70,24 @@ func (m *Model) filter() {
 		if ua.Recency != ub.Recency {
 			return ua.Recency > ub.Recency
 		}
+		if ra, rb := m.rank(ua.ID), m.rank(ub.ID); ra != rb {
+			return ra < rb
+		}
 		return strings.ToLower(ua.DisplayName) < strings.ToLower(ub.DisplayName)
 	})
 
 	for _, mm := range matches {
 		m.filtered = append(m.filtered, mm.idx)
 	}
+}
+
+// rank is a user's position in the server's answer for the current
+// query. A user the server did not return ranks after all it did.
+func (m *Model) rank(id string) int {
+	if r, ok := m.remote[id]; ok && m.query == m.remoteQuery {
+		return r
+	}
+	return math.MaxInt
 }
 
 // matchTier returns (tier, true) if u matches q on either its
@@ -113,4 +135,42 @@ func (m *Model) lessNoQuery(ai, bi int) bool {
 		return a.Recency > b.Recency
 	}
 	return strings.ToLower(a.DisplayName) < strings.ToLower(b.DisplayName)
+}
+
+// typedID reports whether q is a complete Matrix user ID
+// ("@localpart:server"), which may be messaged without being known.
+func typedID(q string) bool {
+	local, server, ok := strings.Cut(q, ":")
+	return ok && len(local) > 1 && local[0] == '@' && server != "" &&
+		!strings.ContainsAny(q, " \t")
+}
+
+// dropTyped removes the synthesized typed-ID row unless it has been
+// selected as a pill, in which case it becomes an ordinary user.
+func (m *Model) dropTyped() {
+	if m.typed < 0 {
+		return
+	}
+	if _, kept := m.selected[m.users[m.typed].ID]; !kept {
+		m.users = m.users[:m.typed]
+	}
+	m.typed = -1
+}
+
+// addTyped puts the user whose ID is the query at the top of the
+// list, synthesizing a row for an ID the picker has not seen.
+func (m *Model) addTyped() {
+	q := strings.TrimSpace(m.query)
+	if !m.typedIDs || !typedID(q) || q == m.currentUserID {
+		return
+	}
+	idx := slices.IndexFunc(m.users, func(u User) bool { return u.ID == q })
+	if idx < 0 {
+		// Clip so the append never writes into the caller's array.
+		m.users = append(slices.Clip(m.users), User{ID: q, DisplayName: q, Username: q[1:]})
+		idx = len(m.users) - 1
+		m.typed = idx
+	}
+	m.filtered = slices.DeleteFunc(m.filtered, func(i int) bool { return i == idx })
+	m.filtered = slices.Insert(m.filtered, 0, idx)
 }

@@ -34,7 +34,28 @@ type DB struct {
 //     per-connection is harmless and keeps it visible in the DSN
 //     alongside busy_timeout.
 //   - foreign_keys(ON): mirrors the previous one-shot PRAGMA exec.
-const dsnPragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)"
+//   - journal_size_limit(64 MiB): once a checkpoint has restarted the
+//     WAL, truncate the -wal file back to this size instead of leaving
+//     its high-water mark on disk for the rest of the session. Seen
+//     in the wild: a 172 MB -wal beside a 50 MB database. This does
+//     not bound the live WAL; wal_autocheckpoint (default 1000 pages)
+//     still decides when a checkpoint runs.
+const dsnPragmas = "_pragma=busy_timeout(5000)&_pragma=journal_mode(WAL)&_pragma=foreign_keys(ON)" +
+	"&_pragma=journal_size_limit(67108864)"
+
+// maxOpenConns bounds the pool for disk-backed databases. database/sql
+// otherwise opens a connection per concurrent caller, and the pure-Go
+// sqlite driver does not scale with them: every 16-bit atomic load,
+// which is what each wal-index hash probe in walFindFrame is, goes
+// through a single process-wide mutex in modernc.org/libc. A burst of
+// goroutines querying at once (the threads-list refresh while a busy
+// channel streams in, the reconnect backfill fan-out) then burns cores
+// in lock contention instead of finishing. Profiled on a 1,000-row
+// thread_subscriptions table with a 40k-frame WAL: nine OS threads,
+// ~3 cores, all in Mutex.lockSlow under walFindFrame, UI stalled.
+// SQLite serialises writers anyway, so the cap only queues readers.
+// Five matches internal/matrix/db.go.
+const maxOpenConns = 5
 
 // appendPragmas returns dsn with the per-connection pragmas spliced
 // into its query string. Handles plain paths, ":memory:", and
@@ -56,9 +77,11 @@ func New(dsn string) (*DB, error) {
 	// SQLite ":memory:" databases are per-connection: each new
 	// connection in the pool gets its own empty database. Pin the
 	// pool to a single connection so concurrent writers all see the
-	// same in-memory schema. Disk-backed DSNs are unaffected.
+	// same in-memory schema. Disk-backed DSNs get maxOpenConns.
 	if strings.HasPrefix(dsn, ":memory:") {
 		conn.SetMaxOpenConns(1)
+	} else {
+		conn.SetMaxOpenConns(maxOpenConns)
 	}
 
 	db := &DB{conn: conn}
@@ -178,13 +201,14 @@ func (db *DB) migrate() error {
 		message_ts   TEXT NOT NULL DEFAULT '',
 		thread_ts    TEXT NOT NULL DEFAULT '',
 		channel_name TEXT NOT NULL DEFAULT '',
+		channel_type TEXT NOT NULL DEFAULT '',
 		author_name  TEXT NOT NULL DEFAULT '',
 		excerpt      TEXT NOT NULL DEFAULT '',
 		PRIMARY KEY (workspace_id, letter)
 	);
 
 	CREATE INDEX IF NOT EXISTS idx_messages_channel ON messages(channel_id, ts);
-	CREATE INDEX IF NOT EXISTS idx_messages_thread ON messages(thread_ts, channel_id);
+	CREATE INDEX IF NOT EXISTS idx_messages_thread_ts ON messages(channel_id, thread_ts, is_deleted, ts);
 	CREATE INDEX IF NOT EXISTS idx_channels_workspace ON channels(workspace_id);
 	CREATE INDEX IF NOT EXISTS idx_users_workspace ON users(workspace_id);
 	CREATE INDEX IF NOT EXISTS idx_channel_visits_recent ON channel_visits(workspace_id, last_visited DESC);
@@ -226,6 +250,11 @@ func (db *DB) migrate() error {
 		return err
 	}
 
+	// Replaced by idx_messages_thread_ts, which the schema above creates first.
+	if _, err := db.conn.Exec(`DROP INDEX IF EXISTS idx_messages_thread`); err != nil {
+		return fmt.Errorf("dropping idx_messages_thread: %w", err)
+	}
+
 	// Idempotent column-level migrations for existing databases.
 	// SQLite's ADD COLUMN has no IF NOT EXISTS, so we probe first.
 	if err := db.addColumnIfMissing("messages", "subtype",
@@ -258,6 +287,10 @@ func (db *DB) migrate() error {
 	}
 	if err := db.addColumnIfMissing("thread_subscriptions", "latest_reply",
 		"ALTER TABLE thread_subscriptions ADD COLUMN latest_reply TEXT NOT NULL DEFAULT ''"); err != nil {
+		return err
+	}
+	if err := db.addColumnIfMissing("marks", "channel_type",
+		"ALTER TABLE marks ADD COLUMN channel_type TEXT NOT NULL DEFAULT ''"); err != nil {
 		return err
 	}
 	// Version stamps for Slack's conditional cache-revalidation

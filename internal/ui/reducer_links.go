@@ -38,6 +38,7 @@ type pendingLinkNav struct {
 	threadOpened bool
 	loadsDone    int
 	fetchApplied bool
+	fromTodo     bool // invalidated with the to-do list's workspace scope
 }
 
 // Only permalink loads carry this envelope; ordinary thread refreshes must
@@ -70,9 +71,27 @@ func (p *pendingLinkNav) wrapThreadLoad(cmd tea.Cmd, authoritative bool, loads i
 }
 
 var reduceLinks reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
+	if m, ok := msg.(OpenSlackLinkMsg); ok {
+		a.dismissForExternalOpen()
+		return a.openFinderPermalink(m.URL), true
+	}
+	if dropped, ok := msg.(finderPermalinkDroppedMsg); ok {
+		// The workspace switch the finder asked for produced nothing.
+		// A newer paste has its own request; leave that one waiting.
+		if a.pendingFinderPermalink == nil || dropped.Seq != a.pendingFinderPermalink.seq {
+			return nil, true
+		}
+		a.clearFinderPermalink()
+		return a.browserOpener(dropped.URL), true
+	}
 	m, ok := msg.(OpenLinkMsg)
 	if !ok {
 		return nil, false
+	}
+	// slk's own slack:// links (a #channel mention, say) never leave
+	// the app and never go through the external-link confirmation.
+	if cmd, handled := a.openInternalLink(m.URL); handled {
+		return cmd, true
 	}
 	if !m.Confirmed && !opensWithoutConfirm(m.URL) {
 		// file:, ssh: and the like hand the target to the OS launcher, and
@@ -186,11 +205,7 @@ func opensWithoutConfirm(rawURL string) bool {
 // routeLink decides between in-app navigation and the browser.
 func (a *App) routeLink(rawURL string) tea.Cmd {
 	pl, ok := slackurl.Parse(rawURL)
-	if !ok {
-		return a.browserOpener(rawURL)
-	}
-	domain := a.activeWorkspaceDomain()
-	if domain == "" || pl.Subdomain != domain {
+	if !ok || !a.permalinkBelongsToActiveWorkspace(pl) {
 		return a.browserOpener(rawURL)
 	}
 	cmd, ok := a.applyLocation(Location{
@@ -203,6 +218,20 @@ func (a *App) routeLink(rawURL string) tea.Cmd {
 		return cmd
 	}
 	return a.browserOpener(rawURL)
+}
+
+// reopenLinkAsThread completes a permalink jump whose target is a thread
+// reply: channel history never contains replies, so the cached thread
+// parent (MessagesAroundLoadedMsg.ThreadTS) opens the thread instead of
+// reporting the message missing.
+func (a *App) reopenLinkAsThread(m MessagesAroundLoadedMsg) tea.Cmd {
+	a.pendingLinkNav = &pendingLinkNav{Location: Location{
+		TeamID:    ids.TeamID(a.activeTeamID),
+		ChannelID: ids.ChannelID(m.ChannelID),
+		MessageTS: ids.MessageTS(m.TargetTS),
+		ThreadTS:  ids.ThreadTS(m.ThreadTS),
+	}}
+	return a.completePendingLinkNav(m.ChannelID, true)
 }
 
 // applyLocation is the single applier every in-app jump flows through
@@ -232,12 +261,17 @@ func (a *App) applyLocation(loc Location, fromHistory bool) (tea.Cmd, bool) {
 	if a.compose.Uploading() || a.threadCompose.Uploading() {
 		return toastWithClear(a, "Upload in progress", 2*time.Second), true
 	}
+	// A new jump supersedes any earlier link fetch that never answered.
+	a.cancelAroundFetch()
 	name, chType, found := a.channels.Lookup(loc.ChannelID)
 	if !found {
 		return nil, false
 	}
 	a.pendingLinkNav = &pendingLinkNav{Location: loc}
-	if !fromHistory && string(loc.ChannelID) == a.activeChannelID {
+	// A channel-only location (a channel mark) always reopens: the buffer
+	// may be an older permalink window that never reaches the newest message.
+	channelOnly := loc.MessageTS == "" && loc.ThreadTS == ""
+	if !fromHistory && !channelOnly && string(loc.ChannelID) == a.activeChannelID {
 		// Already viewing the channel; unless its fetch is still
 		// running (below), the loaded buffer is as good as it gets,
 		// so complete authoritatively right now.
@@ -250,6 +284,7 @@ func (a *App) applyLocation(loc Location, fromHistory bool) (tea.Cmd, bool) {
 		// thread-bearing location re-focuses the thread panel below,
 		// via openThreadForPermalink.
 		a.view = ViewChannels
+		a.sidebar.ClearActiveView()
 		if a.threadVisible {
 			// ChannelSelectedMsg closes the thread panel on every
 			// channel switch, and the in-place path has to as well —
@@ -270,6 +305,16 @@ func (a *App) applyLocation(loc Location, fromHistory bool) (tea.Cmd, bool) {
 	return func() tea.Msg {
 		return ChannelSelectedMsg{ID: id, Name: n, Type: t, FromHistory: fromHistory, TeamID: team}
 	}, true
+}
+
+// cancelAroundFetch drops any around-fetch still in flight. Clearing
+// the marker and bumping the sequence makes a late result get dropped
+// instead of swapping the pane or opening an old thread, whoever
+// superseded the jump.
+func (a *App) cancelAroundFetch() {
+	a.permalinkAroundChannel = ""
+	a.permalinkAroundTS = ""
+	a.aroundSeq++
 }
 
 // completePendingLinkNav finishes (or drops) the pending permalink
@@ -307,7 +352,7 @@ func (a *App) completePendingLinkNav(channelID string, authoritative bool) tea.C
 		return nil
 	}
 	a.view = ViewChannels
-	a.sidebar.SetThreadsActive(false)
+	a.sidebar.ClearActiveView()
 	a.lastOpenedChannelID = ""
 	a.lastOpenedThreadTS = ""
 	a.focusedPanel = PanelMessages
@@ -357,11 +402,24 @@ func (a *App) completePendingLinkNav(channelID string, authoritative bool) tea.C
 	}
 	if authoritative {
 		a.pendingLinkNav = nil
+		a.permalinkAroundChannel = string(p.ChannelID)
+		a.permalinkAroundTS = string(p.MessageTS)
+		a.aroundSeq++
+		seq := a.aroundSeq
 		channels := a.channels
 		chID, ts := p.ChannelID, p.MessageTS
-		return func() tea.Msg {
-			return channels.FetchAround(chID, ts)
+		cmd := func() tea.Msg {
+			msg := channels.FetchAround(chID, ts)
+			if m, ok := msg.(MessagesAroundLoadedMsg); ok {
+				m.Seq = seq
+				return m
+			}
+			return msg
 		}
+		if p.fromTodo {
+			return scopeTodoJump(a.todoScope(), cmd)
+		}
+		return cmd
 	}
 	return nil
 }
@@ -411,4 +469,25 @@ func (a *App) permalinkThreadParent(channelID, threadTS string, knownReply bool)
 	}
 
 	return parent
+}
+
+// dismissForExternalOpen clears what is on screen before a jump that
+// comes from outside the TUI (`slk --open`), the way Esc would: nothing
+// shown belongs to that jump, and an overlay left drawn would cover the
+// destination or keep taking keys. The image preview and the confirm
+// prompt are drawn independently of the mode, so SetMode alone does not
+// close them. A dismissed prompt is declined; queued action dialogs stay
+// queued.
+func (a *App) dismissForExternalOpen() {
+	a.preview.Close()
+	if a.confirmPrompt.IsVisible() {
+		a.confirmPrompt.Close()
+		a.clearShownPrompt()
+	}
+	if a.mode == ModeOpenSlackLink {
+		a.clearSlackLink()
+	}
+	if a.mode != ModeNormal {
+		a.SetMode(ModeNormal)
+	}
 }

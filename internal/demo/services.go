@@ -10,6 +10,7 @@ import (
 	"github.com/gammons/slk/internal/slack/mrkdwn"
 	"github.com/gammons/slk/internal/text"
 	"github.com/gammons/slk/internal/ui"
+	"github.com/gammons/slk/internal/ui/messages/blockkit"
 )
 
 // services are the demo's implementations of the internal/core ports.
@@ -32,8 +33,12 @@ type services struct {
 // toMrkdwn converts what the user typed, as cmd/slk's real send does, so
 // the authoritative message matches the App's optimistic placeholder.
 func toMrkdwn(s string) string {
-	out, _ := mrkdwn.Convert(s)
-	return out
+	block := mrkdwn.Convert(s)
+	if block != nil {
+		return blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
+	} else {
+		return s
+	}
 }
 
 var frecentNames = []string{"thumbsup", "rocket", "tada", "eyes", "white_check_mark", "heart", "fire", "pray"}
@@ -80,6 +85,9 @@ func (d *Demo) services() services {
 			},
 			Lookup: func(channelID ids.ChannelID) (string, string, bool) {
 				return w.lookup(string(channelID))
+			},
+			Info: func(context.Context, ids.TeamID, ids.ChannelID) (core.ChannelInfo, error) {
+				return core.ChannelInfo{}, nil
 			},
 		}),
 		threads: core.NewThreadService(core.ThreadServiceFuncs{
@@ -186,7 +194,7 @@ func (d *Demo) services() services {
 		}),
 		avatars:  core.NewAvatarService(func(userID string) string { return d.avatars[userID] }, nil),
 		settings: core.NewSettingsService(nil, nil),
-		presence: core.NewPresenceService(nil, nil),
+		presence: core.NewPresenceService(nil, nil, nil, nil),
 		profiles: core.NewProfileService(core.ProfileServiceFuncs{
 			Profile: func(ctx context.Context, teamID, userID string) (core.UserProfile, error) {
 				return w.profile(teamID, userID)

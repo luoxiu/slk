@@ -21,7 +21,6 @@ import (
 
 	"github.com/gammons/slk/internal/filedl"
 	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slack/mrkdwn"
 	"github.com/gammons/slk/internal/slackhttp"
 	"github.com/slack-go/slack"
 )
@@ -166,10 +165,9 @@ type agentUploadedFile struct {
 // loses that permalink: the files are posted, and failing the command
 // would invite a retry that posts them twice.
 func uploadAgentFiles(ctx context.Context, env *agentEnv, client *slackclient.Client, channelID, threadTS, comment string, files []agentAttachment) error {
-	// The comment is markdown, like a send's text. initial_comment takes
-	// Slack mrkdwn, so it gets mrkdwn.Convert's mrkdwn half: **bold** and
-	// [label](url) then show as formatting instead of literal markup.
-	comment, _ = mrkdwn.Convert(strings.TrimSpace(comment))
+	// The comment is Slack mrkdwn, like a send's text, and
+	// initial_comment takes mrkdwn: it goes as typed.
+	comment = strings.TrimSpace(comment)
 	out := agentUploadResult{OK: true, ChannelID: channelID, ThreadTS: threadTS, Files: make([]agentUploadedFile, 0, len(files))}
 	for i, a := range files {
 		caption := ""
@@ -177,6 +175,11 @@ func uploadAgentFiles(ctx context.Context, env *agentEnv, client *slackclient.Cl
 			caption = comment
 		}
 		sum, err := client.UploadFile(ctx, channelID, threadTS, a.name, io.NewSectionReader(a.file, 0, a.size), a.size, caption)
+		if err == nil && (sum == nil || sum.ID == "") {
+			// files.completeUploadExternal said ok without the file:
+			// Slack may have shared it, and there is no id to report.
+			err = errAgentUploadNoFile
+		}
 		if err != nil {
 			tail := agentUploadedSoFar(out.Files)
 			if agentUploadMayHavePosted(err) {
@@ -237,18 +240,20 @@ func agentAlreadyUploaded(done []agentUploadedFile) string {
 // Slack refusing it (a slack.SlackErrorResponse, which posts nothing),
 // say a 5xx or a dropped connection, or answers ok without the file,
 // Slack may well have acted on it. The steps before it post nothing.
-// UploadFile reports the step only in slack-go's error text, by these
-// two prefixes; TestAgentSendAttachCompleteFailureMayHavePosted fails
-// if a slack-go upgrade changes them.
+// UploadFile (upstream's shareFiles, internal/slack/upload.go) reports
+// the step only in its error text, "completing upload: ";
+// TestAgentSendAttachCompleteFailureMayHavePosted fails if upstream
+// changes it. An ok answer without the file is errAgentUploadNoFile.
 func agentUploadMayHavePosted(err error) bool {
 	var refused slack.SlackErrorResponse
 	if errors.As(err, &refused) {
 		return false
 	}
-	msg := err.Error()
-	return strings.Contains(msg, "CompleteUploadExternal: ") ||
-		strings.Contains(msg, "file.upload.v2: something went wrong")
+	return errors.Is(err, errAgentUploadNoFile) || strings.Contains(err.Error(), "completing upload: ")
 }
+
+// errAgentUploadNoFile is an UploadFile that answered without a file.
+var errAgentUploadNoFile = errors.New("files.completeUploadExternal answered ok without the file")
 
 // ---------------------------------------------------------------------
 // Download

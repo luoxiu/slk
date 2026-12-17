@@ -14,8 +14,9 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 
 ## 不改上游
 
-为了以后合 gammons/slk 的更新不冲突，上游已有的文件只改一处：`cmd/slk/main.go` 的 `switch os.Args[1]` 加一个 case，把下面这些命令词交给 `runAgentCommand(os.Args[1:])`。
+为了以后合 gammons/slk 的更新不冲突，尽量不改上游已有的文件：`cmd/slk/main.go` 的 `switch os.Args[1]` 加一个 case，把下面这些命令词交给 `runAgentCommand(os.Args[1:])`。
 其余全是新文件：`cmd/slk/agentcmd*.go`（`package main`），要给 `internal/slack` 加方法就新建 `internal/slack/agentcmd_*.go`。不碰 `internal/ui` 和界面相关的任何东西。
+上游已经有的能力（草稿、定时发）直接用上游的，不再自己写一份。实在要改上游文件的地方（现在有几处）列在 `docs/agent-cli/upstream-sync.md`，每周同步时照那份清单查。
 
 命令词：`message`、`channel`、`user`、`search`、`unreads`、`listen`、`auth`、`later`。
 
@@ -31,8 +32,8 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 - `--workspace <slug|team id|名字>` 选 workspace，复用 `selectExportToken` 的规则，默认取环境变量 `SLK_WORKSPACE`。
   都没写时：目标是消息链接，按链接的域名选；再不行用 `config.toml` 里 `[general] default_workspace`（TUI 开场选哪个也看它）；只存了一个 workspace 时用那一个。
   从桌面版导入时会把登着的 workspace 全带进来；写 `default_workspace` 比在每个调用的地方各设环境变量可靠：从 Finder 打开的 app、launchd、hook 拿到的环境各不一样，配置文件只有一份。
-- 安全模式：环境变量 `SLK_SAFE_MODE=1` 时，除了建草稿以外的写操作一律拒绝，stderr 写 `safe mode: ...`，退出码 1，在连 Slack 之前：send（含 `--attach`）、edit、delete、react、`channel mark`、`later` 的写类子命令、`message draft update`、`message draft delete`。
-  读操作和 `message draft list`、`message draft create` 不受影响：起草本来就是安全模式要留给 agent 的那条路：起草不用问，其余写入先问。
+- 安全模式：环境变量 `SLK_SAFE_MODE=1` 时，除了建草稿以外的写操作一律拒绝，stderr 写 `safe mode: ...`，退出码 1，在连 Slack 之前：send（含 `--attach` 和定时发）、edit、delete、react、`channel mark`、`later` 的写类子命令、`message draft update`、`message draft delete`、`message scheduled cancel`。
+  读操作和 `message draft list`、`message draft create`、`message scheduled list` 不受影响：起草本来就是安全模式要留给 agent 的那条路：起草不用问，其余写入先问。
   改、删草稿照写操作拦：草稿列表里也有用户自己写的，无人值守的 agent 可以加草稿，但不能改、删用户的。
   标记已读和 Later 虽然只有用户自己看得到，但会改掉他的未读和待办，自动跑的 agent 标错了就漏消息，所以照写操作拦。
   建议自动跑的会话里一直开着它，只在用户批过的那一条命令前面 `env -u SLK_SAFE_MODE`。
@@ -93,11 +94,12 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 - 取一条消息。target 是链接时 ts 从链接来。有 thread_ts 就从 thread 里找。
 - 输出 `{"message": {...}}`。找不到：stderr 带 `message_not_found`，退出码 1。
 
-### `slk message send <target> <text> [--thread-ts TS]`
+### `slk message send <target> <text> [--thread-ts TS] [--at TIME | --in DUR]`
 
 - 发消息；target 是消息链接时回到那条消息的 thread 里。`--thread-ts` 不像 ts 就是参数错，不发请求。
-- 用 slk 的 `SendMessage` / `SendReply`，正文格式和 slk 界面里发的一样。
+- 用 slk 的 `SendMessage` / `SendReply`，正文格式和 slk 界面里发的一样：从上游 0.50 起是 Slack mrkdwn（`*粗*`、`_斜_`、`~删~`），不再是 markdown。
 - 输出 `{"ok": true, "channel_id": "C123", "ts": "…", "permalink": "…"}`，permalink 用 `slackurl.Build` 拼，不多调一次 API。
+- 带 `--at`（RFC 3339 或 Unix 秒）或 `--in`（`30m`、`2h`、`3d`，和 `later remind` 同一个解析）就是定时发，见下面「定时消息」。
 
 ### `slk message react add|remove <target> <emoji> [--ts TS]`
 
@@ -141,25 +143,40 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 
 ### 草稿：`slk message draft list|create|update|delete`
 
-Slack 原生草稿，会出现在用户自己 Slack 客户端的草稿列表和对应输入框里，只有他自己看得到。**`list` 和 `create` 不受安全模式拦，`update` 和 `delete` 受拦**（见通用约定）。走 Slack 网页版的 `drafts.*` 接口。
+Slack 原生草稿，会出现在用户自己 Slack 客户端的草稿列表和对应输入框里，只有他自己看得到。**`list` 和 `create` 不受安全模式拦，`update` 和 `delete` 受拦**（见通用约定）。
+走 Slack 网页版的 `drafts.*` 接口，请求用上游的（`internal/slack/drafts.go`，slk 界面的草稿同步也用它，形状照网页版抓包 `docs/superpowers/specs/2026-11-25-slack-drafts-captures/`）；
+上游没有的两样在 `internal/slack/agentcmd_drafts.go`：`ListAllDrafts`（`--all`）和 `UpdateDraftText`（改任意一条草稿的正文）。
 
-- `draft list [--limit N] [--all]`：`drafts.list`，默认只要没发、没删的（`is_active=true`），`--all` 全要。`--limit` 默认 20。
+- `draft list [--limit N] [--all]`：上游的 `ListDrafts`（`is_active=true`，每页 25，按 `next_ts` 翻页，最多 40 页），`--all` 是同样翻页但不带 `is_active`。`--limit` 默认 20，翻完再截。
   输出 `{"drafts": [{"id","text","destinations":[{"channel_id","thread_ts","broadcast"}],"last_updated_ts","date_created","date_scheduled","file_ids"}]}`，
-  空字段省略。`text` 从 rich_text block 渲染成 markdown（用 `blockkit.RichTextToMarkdown`，和界面里编辑已发消息同一个函数）。
-- `draft create <target> <text> [--thread-ts TS] [--broadcast]`：`drafts.create`。target 是消息链接时草稿挂在那条消息的 thread 上。
-  正文用 `mrkdwn.Convert` 转成 rich_text block（和 `message send` 一样）。请求体：`blocks`、`destinations=[{channel_id, thread_ts?, broadcast?}]`、`client_msg_id`（新 UUID）、`file_ids=[]`、**`is_from_composer=false`**。
-  2026-11-13 看过 Slack 桌面版建的 100 条草稿（只看结构），频道里的、thread 里的全是 `is_from_composer=false`，destination 是 `{channel_id, thread_ts, broadcast:false}`；
-  agent-slack 传的是 `true`，它建的 thread 草稿落在频道输入框里，这里不照它。
+  空字段省略。`text` 和界面里从草稿恢复到输入框的是同一份（`coreDraft` → `messages.EditSource`），是 mrkdwn。
+- `draft create <target> <text> [--thread-ts TS] [--broadcast]`：上游的 `CreateDraft`（`drafts.create`，`is_from_composer=false`，`attachments=[]`，`file_ids=[]`，新 `client_msg_id`）。target 是消息链接时草稿挂在那条消息的 thread 上。
+  正文用 `mrkdwn.Convert` 转成 rich_text block（和 `message send` 一样）。频道的 destination 是 `[{"channel_id"}]`，thread 的是 `[{"channel_id","thread_ts","broadcast"}]`，和网页版一样。
+  会话已经有挂着的草稿时 Slack 拒 `attached_draft_exists`，原样报出来。
   `--broadcast` 只在有 thread 时有意义，没有 thread 时报错。输出 `{"ok": true, "draft": {...同 list...}}`。
-- `update` 和 `delete` 按 ID 找草稿：先在 `drafts.list is_active=true` 里找（翻页最多 20 页），找不到再翻全部草稿，只为分清「已经发了或删了」和「没有这条」。
-  只翻全部的话，发过的草稿攒多了，20 页翻满也到不了一条还活着的草稿。全部里找到的条目要是没发没删，照样用。
-- `draft update <draft-id> <text>`：`drafts.update`，只换正文，destination 和 `file_ids` 照旧（带上找到的那条的 destinations 和 `client_last_updated_ts`），`client_msg_id` 每次新生成（照 agent-slack）。
+- `update` 和 `delete` 按 ID 找草稿：先在活着的草稿里找，找不到再翻全部草稿，只为分清「已经发了或删了」和「没有这条」。全部里找到的条目要是没发没删，照样用。
+- `draft update <draft-id> <text>`：`UpdateDraftText`，就是上游的 `updateDraftForm` 再把三样放回去：这条草稿自己的 `file_ids`、`is_from_composer`，还有 destination 不止一个或没有时的 destinations。
+  这样「另存为草稿」的那种、带文件的那种改完还是原样（上游的 `UpdateDraft` 只管输入框挂着的草稿，会写成 `is_from_composer=false`、`file_ids=[]`）。
   destinations 只回传 `channel_id`、`thread_ts`、`broadcast`：私信草稿 `drafts.list` 里还带 `user_ids`，两样一起传 `drafts.update` 会拒（`both_user_ids_and_channel_id_provided_in_destination`，2026-11-13）。
-  不传 `is_from_composer`：2026-11-13 实测，slk 建的一个 thread 草稿和一个私信草稿各 update 一次，`drafts.list` 读回来都还是 `false`，不带不会被重置。
+  `client_last_updated_ts` 是现在的 Unix 毫秒，照网页版（抓包里是最后一次本地编辑的时间）。
   找不到、已经发了或删了：stderr 带 `draft_not_found`，退出码 1。定时草稿（`date_scheduled>0`）拒绝改：`drafts.update` 不带定时，改了会把定时冲掉。输出同 create。
-- `draft delete <draft-id>`：`drafts.delete`，带 `client_last_updated_ts`（从 list 找）。输出 `{"ok": true, "id": "…"}`。
-  找不到、已经发了或删了：同 update，`draft_not_found`。定时草稿一律拒绝删：那是一条定好要发的消息，删了等于取消发送，报错让他在 Slack 里处理。
-- `client_last_updated_ts` 补成小数点后 7 位（agent-slack 的 `padDraftTs`：Slack 不收位数少的，`1700000000.123` 要发成 `1700000000.1230000`）。
+- `draft delete <draft-id>`：上游的 `DeleteDraft`。输出 `{"ok": true, "id": "…"}`。
+  找不到、已经发了或删了：同 update，`draft_not_found`。定时草稿拒绝删，报错指向 `message scheduled cancel`：删了等于取消发送，要说清楚是在取消。
+- 遇到 429 等 `Retry-After` 再试（`slackclient.AgentRateLimited` 把上游返回的 429 换成 `WaitOutRateLimit` 认的错误）。
+
+### 定时消息：`message send --at|--in`、`slk message scheduled list|cancel`
+
+用上游 0.64（#613）的定时发：网页版那种带 `date_scheduled` 的草稿，到点由 Slack 发，用户的 Slack 里「已定时」能看到。界面里的 `:schedule` 走的也是它。
+
+- `message send <target> <text> --at TIME`（或 `--in DUR`）：上游的 `ScheduleDraft`（`drafts.create`，`is_from_composer=true`，`date_scheduled=<Unix 秒>`）。
+  时间必须在将来，不能和 `--attach` 一起用，都在连 Slack 之前报参数错。受安全模式拦（和 send 一样）。
+  `ScheduleDraft` 只认回来的草稿和请求对得上（id、时间、destination 都一致）的结果；对不上、断线这类说不清有没有排上的错误不重试，stderr 加一句先 `scheduled list` 看看再说。Slack 明确拒绝（`DraftRejectedError`）的原样报。429 等一下再试（Slack 什么都没建）。
+  输出 `{"ok": true, "scheduled_message": {"id","channel_id","thread_ts","broadcast","text","date_scheduled","date_created"}}`，空字段省略。
+- `message scheduled list [--limit N]`：活着的草稿里 `date_scheduled>0` 的，按 `date_scheduled` 从早到晚，`--limit` 默认 20。只读，不受安全模式拦。
+  输出 `{"scheduled_messages": [ ...同上... ]}`，没有就是空数组。机器人用 `chat.scheduleMessage` 排的不是草稿，列不出来。
+- `message scheduled cancel <id>`：在活着的草稿里找这个 id，是定时的才 `DeleteDraft`。受安全模式拦（可能是他自己排的）。
+  找不到或已经发了：`scheduled_message_not_found`；是普通草稿：`not_scheduled`（指向 `draft delete`）。都是退出码 1，不发删除请求。输出 `{"ok": true, "id": "…"}`。
+- 改定时消息的正文或时间不做：先 cancel 再 send --at。
 
 ### Later：`slk later list|save|complete|archive|reopen|remove|remind`
 
@@ -253,7 +270,7 @@ websocket 的 URL 在查询串里带着 token，gorilla/websocket 解析不了�
 
 ## 不做
 
-canvas、workflow、定时发送、SQLite 缓存、edge 缓存。等真用到再加。
+canvas、workflow、SQLite 缓存、edge 缓存。等真用到再加。
 
 ## 验证
 

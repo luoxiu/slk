@@ -27,6 +27,12 @@ func TestDefaultConfig(t *testing.T) {
 	if !cfg.Notifications.OnDM {
 		t.Error("expected on_dm enabled by default")
 	}
+	if cfg.Notifications.OnThreadReply {
+		t.Error("expected on_thread_reply disabled by default")
+	}
+	if cfg.Notifications.OnActiveChannel {
+		t.Error("expected on_active_channel disabled by default")
+	}
 	if cfg.Cache.MessageRetentionDays != 30 {
 		t.Errorf("expected 30 day retention, got %d", cfg.Cache.MessageRetentionDays)
 	}
@@ -85,6 +91,25 @@ message_retention_days = 7
 // general.download_dir: the default (and any user-supplied "~"-prefixed
 // value) is expanded against the real home directory, while an absolute
 // path passes through unchanged.
+func TestPermalinkDomains(t *testing.T) {
+	cfg := loadConfigString(t, `
+[workspaces.example]
+team_id = "T0123ABCD"
+permalink_domains = ["legacy"]
+`)
+	got := cfg.PermalinkDomains("T0123ABCD")
+	if len(got) != 1 || got[0] != "legacy" {
+		t.Fatalf("PermalinkDomains(T0123ABCD) = %q, want [legacy]", got)
+	}
+	got[0] = "mutated"
+	if next := cfg.PermalinkDomains("T0123ABCD"); next[0] != "legacy" {
+		t.Fatalf("PermalinkDomains returned shared slice: %q", next)
+	}
+	if got := cfg.PermalinkDomains("missing"); got != nil {
+		t.Errorf("PermalinkDomains(missing) = %q, want nil", got)
+	}
+}
+
 func TestLoadConfig_DownloadDirExpansion(t *testing.T) {
 	home, err := os.UserHomeDir()
 	if err != nil {
@@ -228,6 +253,9 @@ func TestConfig_ImageDefaults(t *testing.T) {
 	if d.Cache.MaxImageCacheMB != 200 {
 		t.Errorf("Default() max_image_cache_mb = %d, want 200", d.Cache.MaxImageCacheMB)
 	}
+	if d.Cache.IdentityTTLDays != 7 {
+		t.Errorf("Default() identity_ttl_days = %d, want 7", d.Cache.IdentityTTLDays)
+	}
 
 	if cfg.Appearance.EmojiImages != "on" {
 		t.Errorf("expected default emoji_images 'on', got %q", cfg.Appearance.EmojiImages)
@@ -305,6 +333,7 @@ max_image_rows = 10
 
 [cache]
 max_image_cache_mb = 50
+identity_ttl_days = 0
 `)
 	if err := os.WriteFile(path, data, 0644); err != nil {
 		t.Fatal(err)
@@ -321,6 +350,9 @@ max_image_cache_mb = 50
 	}
 	if cfg.Cache.MaxImageCacheMB != 50 {
 		t.Errorf("expected max_image_cache_mb 50, got %d", cfg.Cache.MaxImageCacheMB)
+	}
+	if cfg.Cache.IdentityTTLDays != 0 {
+		t.Errorf("expected identity_ttl_days 0, got %d", cfg.Cache.IdentityTTLDays)
 	}
 }
 
@@ -491,6 +523,24 @@ func TestConfig_ComposeStayInInsertDefault(t *testing.T) {
 	}
 }
 
+func TestSyncDrafts(t *testing.T) {
+	cases := []struct {
+		name, body string
+		want       bool
+	}{
+		{"unset is on", "", true},
+		{"on", "[compose]\nsync_drafts = true\n", true},
+		{"off", "[compose]\nsync_drafts = false\n", false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadConfigString(t, tc.body).EffectiveSyncDrafts(); got != tc.want {
+				t.Errorf("EffectiveSyncDrafts = %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestConfig_ComposeStayInInsertExplicit(t *testing.T) {
 	for _, tc := range []struct {
 		name string
@@ -628,6 +678,100 @@ theme = "dracula"
 	}
 }
 
+func TestLoadMergesTeamIDStateIntoNamedWorkspace(t *testing.T) {
+	// The shape #499 leaves on disk: a slug block with team_id, and a
+	// second block keyed by that team id holding only state slk wrote
+	// (version_ts, and theme / sidebar_width when those were saved the
+	// same way). Startup should fold the state into the named block.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	data := []byte(`
+[workspaces.my-company]
+team_id = "T01ABCDEF"
+theme = "nord"
+
+[workspaces.T01ABCDEF]
+version_ts = "1795162663"
+sidebar_width = 28
+theme = "dracula"
+
+[workspaces.other]
+team_id = "T02OOOOOO"
+`)
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	if _, ok := cfg.Workspaces["T01ABCDEF"]; ok {
+		t.Fatalf("team-id block still present: %+v", cfg.Workspaces)
+	}
+	ws, ok := cfg.Workspaces["my-company"]
+	if !ok {
+		t.Fatalf("named workspace missing: %+v", cfg.Workspaces)
+	}
+	if ws.TeamID != "T01ABCDEF" || ws.VersionTS != "1795162663" || ws.SidebarWidth != 28 || ws.Theme != "nord" {
+		t.Fatalf("workspace = %+v, want team T01ABCDEF, version_ts 1795162663, sidebar 28, theme nord (named wins)", ws)
+	}
+	if other := cfg.Workspaces["other"]; other.TeamID != "T02OOOOOO" {
+		t.Fatalf("other workspace = %+v", other)
+	}
+}
+
+func TestLoadMergedTeamIDBlockResolvesDefaultWorkspace(t *testing.T) {
+	// default_workspace may name the team-id key the fold removes.
+	// It still has to resolve to that workspace.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	data := []byte(`
+[general]
+default_workspace = "T01ABCDEF"
+
+[workspaces.my-company]
+team_id = "T01ABCDEF"
+
+[workspaces.T01ABCDEF]
+version_ts = "1795162663"
+`)
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	cfg, err := Load(path)
+	if err != nil {
+		t.Fatalf("Load: %v", err)
+	}
+	got, err := cfg.TeamIDForDefaultWorkspace()
+	if err != nil {
+		t.Fatalf("TeamIDForDefaultWorkspace: %v", err)
+	}
+	if got != "T01ABCDEF" {
+		t.Fatalf("default team = %q, want T01ABCDEF", got)
+	}
+}
+
+func TestLoadRefusesTeamIDBlockThatHasUserConfig(t *testing.T) {
+	// A team-id block with something a person configures is a real
+	// conflict, not the state-only duplicate first setup writes.
+	dir := t.TempDir()
+	path := filepath.Join(dir, "config.toml")
+	data := []byte(`
+[workspaces.my-company]
+team_id = "T01ABCDEF"
+
+[workspaces.T01ABCDEF]
+version_ts = "1795162663"
+order = 1
+`)
+	if err := os.WriteFile(path, data, 0644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Load(path); err == nil {
+		t.Fatal("expected error for a team-id block that sets order")
+	}
+}
+
 func TestLoadWorkspacesDuplicateTeamID(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.toml")
@@ -692,13 +836,13 @@ team_id = "not-a-real-id"
 func TestMatchSectionWorkspaceOverride(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"GlobalEng": {Channels: []string{"eng-*"}, Order: 1},
+			"GlobalEng": {Channels: []string{"eng-*"}, Order: new(1)},
 		},
 		Workspaces: map[string]Workspace{
 			"work": {
 				TeamID: "T01",
 				Sections: map[string]SectionDef{
-					"WorkAlerts": {Channels: []string{"alerts"}, Order: 1},
+					"WorkAlerts": {Channels: []string{"alerts"}, Order: new(1)},
 				},
 			},
 		},
@@ -717,7 +861,7 @@ func TestMatchSectionWorkspaceOverride(t *testing.T) {
 func TestMatchSectionWorkspaceFallsBackToGlobal(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"GlobalEng": {Channels: []string{"eng-*"}, Order: 1},
+			"GlobalEng": {Channels: []string{"eng-*"}, Order: new(1)},
 		},
 		Workspaces: map[string]Workspace{
 			"side": {TeamID: "T02"}, // no per-workspace sections
@@ -731,7 +875,7 @@ func TestMatchSectionWorkspaceFallsBackToGlobal(t *testing.T) {
 func TestMatchSectionUnknownTeamID(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"GlobalEng": {Channels: []string{"eng-*"}, Order: 1},
+			"GlobalEng": {Channels: []string{"eng-*"}, Order: new(1)},
 		},
 	}
 	if got := c.MatchSection("Tnope", "eng-foo"); got != "GlobalEng" {
@@ -742,7 +886,7 @@ func TestMatchSectionUnknownTeamID(t *testing.T) {
 func TestMatchSectionEmptyTeamID(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"GlobalEng": {Channels: []string{"eng-*"}, Order: 1},
+			"GlobalEng": {Channels: []string{"eng-*"}, Order: new(1)},
 		},
 	}
 	if got := c.MatchSection("", "eng-foo"); got != "GlobalEng" {
@@ -930,7 +1074,7 @@ func TestConfig_SidebarSlackOptions(t *testing.T) {
 func TestMatchSectionAndOrder_ExplicitOrder(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"Eng": {Channels: []string{"eng-general:1", "eng-alerts:2"}, Order: 1},
+			"Eng": {Channels: []string{"eng-general:1", "eng-alerts:2"}, Order: new(1)},
 		},
 	}
 	if section, order := c.MatchSectionAndOrder("", "eng-general"); section != "Eng" || order != 1 {
@@ -944,7 +1088,7 @@ func TestMatchSectionAndOrder_ExplicitOrder(t *testing.T) {
 func TestMatchSectionAndOrder_NoOrderDefaultsZero(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"Eng": {Channels: []string{"eng-general"}, Order: 1},
+			"Eng": {Channels: []string{"eng-general"}, Order: new(1)},
 		},
 	}
 	if section, order := c.MatchSectionAndOrder("", "eng-general"); section != "Eng" || order != 0 {
@@ -955,7 +1099,7 @@ func TestMatchSectionAndOrder_NoOrderDefaultsZero(t *testing.T) {
 func TestMatchSectionAndOrder_GlobPattern(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"Team": {Channels: []string{"team-*:5"}, Order: 1},
+			"Team": {Channels: []string{"team-*:5"}, Order: new(1)},
 		},
 	}
 	if section, order := c.MatchSectionAndOrder("", "team-alpha"); section != "Team" || order != 5 {
@@ -970,7 +1114,7 @@ func TestMatchSectionAndOrder_NonNumericSuffixTreatedAsLiteral(t *testing.T) {
 	// literally configures such a pattern; we don't error on it.
 	c := Config{
 		Sections: map[string]SectionDef{
-			"Misc": {Channels: []string{"weird:abc"}, Order: 1},
+			"Misc": {Channels: []string{"weird:abc"}, Order: new(1)},
 		},
 	}
 	// The literal pattern matches the literal string "weird:abc".
@@ -986,7 +1130,7 @@ func TestMatchSectionAndOrder_NonNumericSuffixTreatedAsLiteral(t *testing.T) {
 func TestMatchSectionAndOrder_NoMatchReturnsEmpty(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"Eng": {Channels: []string{"eng-*:1"}, Order: 1},
+			"Eng": {Channels: []string{"eng-*:1"}, Order: new(1)},
 		},
 	}
 	if section, order := c.MatchSectionAndOrder("", "random"); section != "" || order != 0 {
@@ -999,7 +1143,7 @@ func TestMatchSection_BackwardCompatWithOrderSuffix(t *testing.T) {
 	// new ":N" suffix syntax — it just discards the order.
 	c := Config{
 		Sections: map[string]SectionDef{
-			"Eng": {Channels: []string{"eng-general:3"}, Order: 1},
+			"Eng": {Channels: []string{"eng-general:3"}, Order: new(1)},
 		},
 	}
 	if got := c.MatchSection("", "eng-general"); got != "Eng" {
@@ -1010,13 +1154,13 @@ func TestMatchSection_BackwardCompatWithOrderSuffix(t *testing.T) {
 func TestMatchSectionAndOrder_WorkspaceOverride(t *testing.T) {
 	c := Config{
 		Sections: map[string]SectionDef{
-			"GlobalEng": {Channels: []string{"eng-*:1"}, Order: 1},
+			"GlobalEng": {Channels: []string{"eng-*:1"}, Order: new(1)},
 		},
 		Workspaces: map[string]Workspace{
 			"work": {
 				TeamID: "T01",
 				Sections: map[string]SectionDef{
-					"WorkAlerts": {Channels: []string{"alerts:7"}, Order: 1},
+					"WorkAlerts": {Channels: []string{"alerts:7"}, Order: new(1)},
 				},
 			},
 		},
@@ -1085,6 +1229,23 @@ team_id = "T04T4TH8W"
 	}
 }
 
+func TestKittyPlacement_DefaultsAndClamp(t *testing.T) {
+	if got := Default().Appearance.KittyPlacement; got != "auto" {
+		t.Errorf("Default() kitty_placement = %q, want auto", got)
+	}
+	for body, want := range map[string]string{
+		"": "auto",
+		"[appearance]\nkitty_placement = \"emulated\"":   "emulated",
+		"[appearance]\nkitty_placement = \"native\"":     "native",
+		"[appearance]\nkitty_placement = \"sideways\"":   "auto",
+		"[appearance]\nkitty_placement = \" Emulated \"": "emulated",
+	} {
+		if got := loadConfigString(t, body).Appearance.KittyPlacement; got != want {
+			t.Errorf("config %q: kitty_placement = %q, want %q", body, got, want)
+		}
+	}
+}
+
 func TestConfig_ReplyAvatars(t *testing.T) {
 	for _, tc := range []struct {
 		toml string
@@ -1149,6 +1310,22 @@ func TestConfig_ThreadAvatars(t *testing.T) {
 	}
 }
 
+func TestConfig_ShowWorkspaceRail(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.toml")
+	for body, want := range map[string]bool{"": true, "[appearance]\nshow_workspace_rail = false\n": false} {
+		if err := os.WriteFile(path, []byte(body), 0644); err != nil {
+			t.Fatal(err)
+		}
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.Appearance.ShowWorkspaceRail != want {
+			t.Errorf("config %q: show_workspace_rail = %v, want %v", body, cfg.Appearance.ShowWorkspaceRail, want)
+		}
+	}
+}
+
 // hide_deactivated_users is a plain bool that defaults to on: Load decodes
 // over Default(), so an explicit false must still read back.
 func TestConfig_HideDeactivatedUsers(t *testing.T) {
@@ -1172,6 +1349,32 @@ func TestHideDeactivatedUsersPartialGeneralBlockKeepsDefault(t *testing.T) {
 	}
 }
 
+func TestSidebarSortDMsByRecency(t *testing.T) {
+	if !Default().Sidebar.SortDMsByRecency {
+		t.Error("default should be on")
+	}
+	cfg := loadConfigString(t, "[sidebar]\nsort_dms_by_recency = false\n")
+	if cfg.Sidebar.SortDMsByRecency {
+		t.Error("sort_dms_by_recency = false did not load")
+	}
+}
+
+func TestSidebarSortChannels(t *testing.T) {
+	if got := Default().Sidebar.SortChannels; got != "auto" {
+		t.Errorf("default = %q, want auto", got)
+	}
+	for body, want := range map[string]string{
+		"": "auto",
+		"[sidebar]\nsort_channels = \"recent\"\n":         "recent",
+		"[sidebar]\nsort_channels = \" Alphabetical \"\n": "alphabetical",
+		"[sidebar]\nsort_channels = \"newest\"\n":         "auto",
+	} {
+		if got := loadConfigString(t, body).Sidebar.SortChannels; got != want {
+			t.Errorf("%q: SortChannels = %q, want %q", body, got, want)
+		}
+	}
+}
+
 func TestSidebarStartCollapsed(t *testing.T) {
 	if Default().Sidebar.StartCollapsed {
 		t.Error("default should be off")
@@ -1179,6 +1382,57 @@ func TestSidebarStartCollapsed(t *testing.T) {
 	cfg := loadConfigString(t, "[sidebar]\nstart_collapsed = true\n")
 	if !cfg.Sidebar.StartCollapsed {
 		t.Error("start_collapsed = true did not load")
+	}
+}
+
+func TestSectionsCollapsedAndBuiltinOrder(t *testing.T) {
+	cfg := loadConfigString(t, `
+[sections."Channels"]
+order = -1
+collapsed = false
+
+[sections."Alerts"]
+channels = ["alerts-*"]
+order = 2
+collapsed = true
+
+[sections."Direct Messages"]
+order = 1
+
+[workspaces.work]
+team_id = "T01ABCDEF"
+
+[workspaces.work.sections."Apps"]
+collapsed = false
+`)
+
+	global := cfg.SectionsFor("T09OTHER")
+	if c := global["Channels"].Collapsed; c == nil || *c {
+		t.Errorf("Channels collapsed = %v, want false", c)
+	}
+	if c := global["Alerts"].Collapsed; c == nil || !*c {
+		t.Errorf("Alerts collapsed = %v, want true", c)
+	}
+	if c := global["Direct Messages"].Collapsed; c != nil {
+		t.Errorf("Direct Messages collapsed = %v, want unset", *c)
+	}
+	if got := cfg.SectionOrder("T09OTHER", "Channels"); got != -1 {
+		t.Errorf("Channels order = %d, want -1", got)
+	}
+
+	if name, _ := cfg.MatchSectionAndOrder("T09OTHER", "general"); name != "" {
+		t.Errorf("a built-in entry without channels matched general into %q", name)
+	}
+
+	ws := cfg.SectionsFor("T01ABCDEF")
+	if _, ok := ws["Channels"]; ok || len(ws) != 1 {
+		t.Errorf("workspace sections = %v, want only Apps", ws)
+	}
+	if o := ws["Apps"].Order; o != nil {
+		t.Errorf("Apps order = %d, want unset", *o)
+	}
+	if got := cfg.SectionOrder("T01ABCDEF", "Apps"); got != 0 {
+		t.Errorf("SectionOrder of an entry without order = %d, want 0", got)
 	}
 }
 
@@ -1201,5 +1455,93 @@ func TestConfig_TransparentBackground(t *testing.T) {
 	}
 	if !loadConfigString(t, "[appearance]\ntransparent_background = true\n").Appearance.TransparentBackground {
 		t.Error("transparent_background = true read back false")
+	}
+}
+
+// click_opens_thread (#197) defaults to on and an explicit false reads
+// back, since Load decodes over Default().
+func TestConfig_ClickOpensThread(t *testing.T) {
+	if !loadConfigString(t, "").Appearance.ClickOpensThread {
+		t.Error("click_opens_thread must default to on")
+	}
+	if loadConfigString(t, "[appearance]\nclick_opens_thread = false\n").Appearance.ClickOpensThread {
+		t.Error("click_opens_thread = false must read back as off")
+	}
+}
+
+func TestImageLoading(t *testing.T) {
+	for body, want := range map[string]string{
+		"":                                     "trusted",
+		"[general]\ndownload_dir = \"/\"\n":    "trusted",
+		"[general]\nimage_loading = \"off\"\n": "off",
+		"[general]\nimage_loading = \"Confirm\"\n": "confirm",
+		// A typo takes the strict side rather than loading images.
+		"[general]\nimage_loading = \"of\"\n": "confirm",
+	} {
+		if got := loadConfigString(t, body).General.ImageLoading; got != want {
+			t.Errorf("%q: image_loading = %q, want %q", body, got, want)
+		}
+	}
+	cfg := loadConfigString(t, "[general]\ntrusted_image_hosts = [\"githubassets.com\"]\n")
+	if got := cfg.General.TrustedImageHosts; len(got) != 1 || got[0] != "githubassets.com" {
+		t.Errorf("trusted_image_hosts = %v", got)
+	}
+}
+
+func TestResolveDefaultChannel(t *testing.T) {
+	c := Config{Workspaces: map[string]Workspace{
+		"acme": {TeamID: "T01", DefaultChannel: " #42_all "},
+		"beta": {TeamID: "T02"},
+	}}
+	if got := c.ResolveDefaultChannel("T01"); got != "#42_all" {
+		t.Errorf("ResolveDefaultChannel(T01) = %q, want #42_all", got)
+	}
+	if got := c.ResolveDefaultChannel("T02"); got != "" {
+		t.Errorf("ResolveDefaultChannel(T02) = %q, want empty", got)
+	}
+	if got := c.ResolveDefaultChannel("TMISSING"); got != "" {
+		t.Errorf("ResolveDefaultChannel(TMISSING) = %q, want empty", got)
+	}
+}
+
+// default_channel reads back from a config file, per workspace.
+func TestConfig_DefaultChannel(t *testing.T) {
+	cfg := loadConfigString(t, "[workspaces.acme]\nteam_id = \"T01ABCDEF\"\ndefault_channel = \"#general\"\n")
+	if got := cfg.ResolveDefaultChannel("T01ABCDEF"); got != "#general" {
+		t.Errorf("default_channel = %q, want #general", got)
+	}
+}
+
+func TestLoad_NotificationsThreadAndActiveChannel(t *testing.T) {
+	cfg := loadConfigString(t, "[notifications]\non_thread_reply = true\non_active_channel = true\n")
+
+	if !cfg.Notifications.OnThreadReply {
+		t.Error("on_thread_reply = true should load")
+	}
+	if !cfg.Notifications.OnActiveChannel {
+		t.Error("on_active_channel = true should load")
+	}
+	if !cfg.Notifications.OnMention || !cfg.Notifications.OnDM {
+		t.Error("setting the new keys should not reset the other defaults")
+	}
+}
+
+// [compose] vim_mode is opt-in: unset is off, and an explicit value is
+// read as given.
+func TestConfig_ComposeVimMode(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"unset", "", false},
+		{"on", "[compose]\nvim_mode = true\n", true},
+		{"off", "[compose]\nvim_mode = false\n", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := loadConfigString(t, tc.body).Compose.VimMode; got != tc.want {
+				t.Fatalf("VimMode = %v, want %v", got, tc.want)
+			}
+		})
 	}
 }

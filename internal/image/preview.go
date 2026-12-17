@@ -93,6 +93,11 @@ type SixelPaint struct {
 	Row, Col   int
 	Rows, Cols int
 	Bytes      []byte
+	// MarginSGR, when non-empty, is the background for the cells a
+	// sixel cursor advance paints right of and below the image. The
+	// painter repaints them after the image. Only avatars set it: their
+	// margins are blank gutter cells.
+	MarginSGR string
 }
 
 // NewPreview returns an open preview displaying the given image.
@@ -188,6 +193,16 @@ func (p *Preview) SwapImage(in PreviewInput) {
 		p.sibIndex = in.SiblingIndex
 	}
 	p.loading = false
+	p.memoValid = false
+}
+
+// InvalidateMemo drops the encoded-image memo, so the next View
+// re-encodes at the current cell metrics. Call it when the terminal's
+// cell size in pixels changed: the memo is keyed by file, protocol and
+// cell target, none of which notice that the pixels per cell moved, so
+// a preview open across the change would keep painting bytes sized for
+// the old cells.
+func (p *Preview) InvalidateMemo() {
 	p.memoValid = false
 }
 

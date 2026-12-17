@@ -42,11 +42,33 @@ import (
 // based probe; that path may leak but tests exit immediately so it
 // doesn't matter.
 func ProbeKittyGraphics(w io.Writer, r io.Reader, timeout time.Duration) bool {
-	// Minimal valid 1x1 PNG.
-	const tinyPNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+P+/HgAFhAJ/wlseKgAAAABJRU5ErkJggg=="
-	const probeID = 9999
-	header := fmt.Sprintf("a=T,f=100,t=d,i=%d,q=0", probeID)
-	if err := writeKittySequence(w, fmt.Sprintf("\x1b_G%s;%s\x1b\\", header, tinyPNG)); err != nil {
+	header := fmt.Sprintf("a=T,f=100,t=d,i=%d,q=0", kittyProbeID)
+	return probeKitty(w, r, timeout, fmt.Sprintf("\x1b_G%s;%s\x1b\\", header, kittyProbePNG))
+}
+
+// ProbeKittyQuery is ProbeKittyGraphics with a query (a=q) instead of
+// an upload: the terminal checks the image and answers, but stores
+// and draws nothing. It is the probe for KittyEmulated. WezTerm
+// answers a query, while it stays silent on ProbeKittyGraphics' a=T:
+// it answers a transmit only when the transmit carries an image number
+// (I=), and never answers a successful placement.
+func ProbeKittyQuery(w io.Writer, r io.Reader, timeout time.Duration) bool {
+	header := fmt.Sprintf("a=q,f=100,t=d,i=%d", kittyProbeID)
+	return probeKitty(w, r, timeout, fmt.Sprintf("\x1b_G%s;%s\x1b\\", header, kittyProbePNG))
+}
+
+// kittyProbePNG is a minimal valid 1x1 PNG, base64-encoded.
+const kittyProbePNG = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+P+/HgAFhAJ/wlseKgAAAABJRU5ErkJggg=="
+
+// kittyProbeID is the image ID both probes use.
+const kittyProbeID = 9999
+
+// probeKitty writes seq and waits up to timeout for a kitty graphics
+// reply carrying OK. See ProbeKittyGraphics for why the poll path
+// exists.
+func probeKitty(w io.Writer, r io.Reader, timeout time.Duration, seq string) bool {
+	drainInput(r)
+	if err := writeKittySequence(w, seq); err != nil {
 		return false
 	}
 
@@ -82,6 +104,7 @@ func ProbeKittyGraphics(w io.Writer, r io.Reader, timeout time.Duration) bool {
 // terminal reader in raw mode, timeout the reply deadline. Must run
 // before bubbletea takes over stdin.
 func ProbeSixel(w io.Writer, r io.Reader, timeout time.Duration) bool {
+	drainInput(r)
 	if _, err := io.WriteString(w, "\x1b[c"); err != nil {
 		return false
 	}
@@ -110,6 +133,7 @@ func ProbeSixel(w io.Writer, r io.Reader, timeout time.Duration) bool {
 // Inputs and timing match ProbeSixel: run in raw mode before bubbletea
 // starts reading.
 func ProbeCellSize(w io.Writer, r io.Reader, timeout time.Duration) (pxW, pxH int, ok bool) {
+	drainInput(r)
 	if _, err := io.WriteString(w, "\x1b[16t"); err != nil {
 		return 0, 0, false
 	}
@@ -185,6 +209,94 @@ func findCellSize(buf []byte) (body []byte, found bool) {
 		return nil, false
 	}
 	return tail[:j], true
+}
+
+// ProbeDECRQM asks the terminal for a DEC private mode's current state
+// with DECRQM (CSI ? mode $ p) and returns the value its DECRPM
+// (CSI ? mode ; value $ y) reports: 0 not recognized, 1 set, 2 reset,
+// 3 permanently set, 4 permanently reset. ok is false when the terminal
+// stays silent (a multiplexer swallowed the query) or answers "not
+// recognized". Unlike bubbletea's own mode report, which the app also
+// synthesizes to force the renderer's width method, this is the
+// terminal's own answer.
+//
+// Inputs and timing match ProbeSixel: run in raw mode before bubbletea
+// starts reading.
+func ProbeDECRQM(w io.Writer, r io.Reader, mode int, timeout time.Duration) (value int, ok bool) {
+	drainInput(r)
+	if _, err := fmt.Fprintf(w, "\x1b[?%d$p", mode); err != nil {
+		return 0, false
+	}
+
+	var got []byte
+	scan := func(buf []byte) (bool, bool) {
+		found := scanForModeReport(buf, mode)
+		if found {
+			got = append(got[:0], buf...)
+		}
+		return found, found
+	}
+
+	start := time.Now()
+	var replied bool
+	if f, isFile := r.(*os.File); isFile {
+		var bytesRead int
+		var reason string
+		replied, bytesRead, reason = pollProbe(int(f.Fd()), timeout, scan)
+		debuglog.ImgRender("DECRQM %d probe: replied=%v reason=%s bytes_read=%d elapsed_ms=%d",
+			mode, replied, reason, bytesRead, time.Since(start).Milliseconds())
+	} else {
+		// Test fallback for non-*os.File readers.
+		replied = probeViaGoroutineScan(r, timeout, scan)
+	}
+	if !replied {
+		return 0, false
+	}
+	return parseModeReport(got, mode)
+}
+
+// scanForModeReport reports whether a complete DECRPM answer for mode
+// (CSI ? mode ; value $ y) is in buf. Other replies the terminal sends
+// meanwhile are skipped over.
+func scanForModeReport(buf []byte, mode int) bool {
+	_, ok := findModeReport(buf, mode)
+	return ok
+}
+
+// parseModeReport extracts the value from the first complete DECRPM
+// answer for mode in buf. ok is false when there is none.
+func parseModeReport(buf []byte, mode int) (value int, ok bool) {
+	return findModeReport(buf, mode)
+}
+
+// findModeReport returns the value of the first complete DECRPM answer
+// for mode (CSI ? mode ; value $ y) in buf. ok is false when there is
+// none.
+func findModeReport(buf []byte, mode int) (value int, ok bool) {
+	prefix := fmt.Sprintf("\x1b[?%d;", mode)
+	i := bytes.Index(buf, []byte(prefix))
+	if i < 0 {
+		return 0, false
+	}
+	tail := buf[i+len(prefix):]
+	j := bytes.IndexByte(tail, '$')
+	if j < 0 || j+1 >= len(tail) || tail[j+1] != 'y' {
+		return 0, false
+	}
+	// A value of 0 (not recognized) is a real answer, unlike the
+	// size-oriented atoi, so parse the digits directly.
+	digits := tail[:j]
+	if len(digits) == 0 {
+		return 0, false
+	}
+	v := 0
+	for _, c := range digits {
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		v = v*10 + int(c-'0')
+	}
+	return v, true
 }
 
 // probeViaGoroutineScan is the generic goroutine-based probe used for

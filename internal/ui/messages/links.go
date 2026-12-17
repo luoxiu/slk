@@ -10,6 +10,7 @@ import (
 
 	"github.com/gammons/slk/internal/core/blocks"
 	"github.com/gammons/slk/internal/slackurl"
+	"github.com/gammons/slk/internal/ui/messages/blockkit"
 )
 
 // Link is one link found in a message's text.
@@ -33,6 +34,46 @@ func ExtractLinks(text string) []Link {
 			start: m[0],
 			link:  Link{URL: text[m[2]:m[3]], Label: slackEntityDecoder.Replace(text[m[4]:m[5]])},
 		})
+	}
+	// A #channel mention is a link too: the renderer makes it clickable
+	// with an internal slack:// address, and the "open link" picker
+	// must offer the same target for messages whose mention is the only
+	// link (or wraps too far for a click).
+	for _, m := range channelMentionRe.FindAllStringSubmatchIndex(text, -1) {
+		id := text[m[2]:m[3]]
+		name := ""
+		if m[4] >= 0 {
+			name = slackEntityDecoder.Replace(text[m[4]:m[5]])
+		}
+		label := ""
+		if name != "" {
+			label = "#" + name
+		}
+		found = append(found, posLink{
+			start: m[0],
+			link:  Link{URL: channelLinkURL(id, name), Label: label},
+		})
+	}
+	// An @user mention is offered as the DM with that person.
+	for _, m := range anyUserMentionRe.FindAllStringSubmatchIndex(text, -1) {
+		label := ""
+		if m[4] >= 0 {
+			label = "@" + slackEntityDecoder.Replace(text[m[4]:m[5]])
+		}
+		found = append(found, posLink{
+			start: m[0],
+			link:  Link{URL: DMLinkURL(text[m[2]:m[3]]), Label: label},
+		})
+	}
+	// A slack:// deep link is offered with the address its click opens
+	// (deepLinkTarget, shared with the renderer).
+	for _, m := range slackurl.DeepLinkTokenRe.FindAllStringSubmatchIndex(text, -1) {
+		label := ""
+		if m[4] >= 0 {
+			label = text[m[4]:m[5]]
+		}
+		dl := deepLinkTarget(text[m[2]:m[3]], label, nil, nil)
+		found = append(found, posLink{start: m[0], link: Link{URL: dl.url, Label: dl.label}})
 	}
 	for _, m := range linkBareRe.FindAllStringSubmatchIndex(text, -1) {
 		url := text[m[2]:m[3]]
@@ -66,8 +107,9 @@ func ExtractLinks(text string) []Link {
 // empty), then the permalink of each message it shares. The body row
 // is drawn only when the blocks do not already carry the body
 // (render_message.go: hasBody := !BlocksCarryBody(msg)); its content
-// is MessageTextSource — the first non-empty rich_text reconstruction
-// when one exists, else msg.Text. When the blocks carry the body,
+// is the leading rich_text blocks (blockkit.BodyBlocks), else msg.Text;
+// rich_text after another block is drawn in place and its links come
+// in block order with the sections. When the blocks carry the body,
 // msg.Text is not drawn at all, so its links stay out of the picker
 // (a hidden fallback label must not shadow a visible block link's
 // label in the dedup). A message shared via Slack's "Share message" /
@@ -78,10 +120,11 @@ func ExtractLinks(text string) []Link {
 // wins.
 func MessageLinks(msg MessageItem) []Link {
 	var out []Link
+	inBody := blockkit.BodyBlocks(msg.Blocks)
 	if !BlocksCarryBody(msg) {
-		out = ExtractLinks(MessageTextSource(msg))
+		out = ExtractLinks(partsSource(msg, bodyParts(msg, inBody)))
 	}
-	out = append(out, linksFromBlocks(msg.Blocks)...)
+	out = append(out, linksFromBlocks(msg.Blocks, inBody)...)
 	for _, att := range msg.LegacyAttachments {
 		if att.Pretext != "" {
 			out = append(out, ExtractLinks(att.Pretext)...)
@@ -100,7 +143,7 @@ func MessageLinks(msg MessageItem) []Link {
 				out = append(out, ExtractLinks(f.Value)...)
 			}
 		}
-		out = append(out, linksFromBlocks(att.Blocks)...)
+		out = append(out, linksFromBlocks(att.Blocks, nil)...)
 		if att.FromURL == "" {
 			continue
 		}
@@ -128,19 +171,25 @@ func MessageLinks(msg MessageItem) []Link {
 
 // linksFromBlocks collects the links in a Block Kit block slice, in
 // render order, by walking the text-bearing blocks: section text and
-// fields, and context elements. Rich text never contributes here: a
-// top-level rich_text block is the message body and arrives through
-// MessageTextSource (its links are collected before this walk), and
-// rich text nested inside an attachment renders no lines at all
-// (blockkit.Render emits nothing for it, a pre-existing gap), so its
+// fields, context elements, and the top-level rich_text that inBody
+// (blockkit.BodyBlocks) leaves to Block Kit to draw in place. The
+// rich_text the body draws arrives through the body (its links are
+// collected before this walk). Rich text nested inside an attachment
+// (inBody nil) renders no lines at all (a pre-existing gap), so its
 // links stay out of the picker until that rendering exists. Header
 // text is plain, image URLs are images, actions elements carry no
 // URL, and unknown blocks render as placeholders, so none of them
 // contribute.
-func linksFromBlocks(bs []blocks.Block) []Link {
+func linksFromBlocks(bs []blocks.Block, inBody []bool) []Link {
 	var out []Link
-	for _, b := range bs {
+	for i, b := range bs {
 		switch v := b.(type) {
+		case blocks.RichTextBlock:
+			// nil inBody: nested in a legacy attachment, whose text
+			// carries its rich_text.
+			if inBody != nil && !inBody[i] {
+				out = append(out, ExtractLinks(blockkit.RichTextToMrkdwn(v))...)
+			}
 		case blocks.SectionBlock:
 			if v.Text != "" {
 				out = append(out, ExtractLinks(v.Text)...)

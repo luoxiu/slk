@@ -66,6 +66,7 @@ import (
 	"github.com/gammons/slk/internal/ids"
 	"github.com/gammons/slk/internal/slack/mrkdwn"
 	"github.com/gammons/slk/internal/ui/messages"
+	"github.com/gammons/slk/internal/ui/messages/blockkit"
 	"github.com/gammons/slk/internal/ui/statusbar"
 )
 
@@ -231,10 +232,11 @@ var reduceThreads reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 		return a.markOpenThreadRead(channelID, m.ThreadTS, m.Replies), true
 
 	case ThreadsViewActivatedMsg:
-		_ = m
 		a.view = ViewThreads
-		a.sidebar.SetThreadsActive(true)
-		a.focusedPanel = PanelMessages
+		a.sidebar.SetThreadsActive()
+		if !m.KeepFocus {
+			a.focusedPanel = PanelMessages
+		}
 		var batch []tea.Cmd
 		if a.activeTeamID != "" {
 			threads := a.threads
@@ -347,7 +349,11 @@ var reduceThreads reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 		// the LocalTS / swap-or-remove contract and the
 		// mrkdwn.Convert rationale.
 		localTS := a.selfSend.NextLocalTS()
-		optimisticText, _ := mrkdwn.Convert(m.Text)
+		optimisticText := m.Text
+		block := mrkdwn.Convert(m.Text)
+		if block != nil {
+			optimisticText = blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
+		}
 		if a.threadVisible && m.ThreadTS == a.threadPanel.ThreadTS() && m.ChannelID == a.threadPanel.ChannelID() {
 			a.threadPanel.AddReply(messages.MessageItem{
 				TS:        localTS,

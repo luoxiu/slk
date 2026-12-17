@@ -558,7 +558,9 @@ func (s *listenSession) OnDisconnect() {}
 // The rest of Slack's events are not part of listen's output.
 
 func (s *listenSession) OnEphemeralMessage(slackclient.EphemeralMessage)             {}
-func (s *listenSession) OnViewOpened(string)                                         {}
+func (s *listenSession) OnViewOpened(slackclient.View)                               {}
+func (s *listenSession) OnViewUpdated(string, *slackclient.View)                     {}
+func (s *listenSession) OnStarChanged(slackclient.StarChange, bool)                  {}
 func (s *listenSession) OnPresenceChange(string, string)                             {}
 func (s *listenSession) OnUserTyping(string, string)                                 {}
 func (s *listenSession) OnAssistantStatus(slackclient.AssistantStatus)               {}

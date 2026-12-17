@@ -17,6 +17,7 @@ import (
 	"context"
 	"errors"
 	"io/fs"
+	"time"
 
 	"github.com/gammons/slk/internal/core/blocks"
 	"github.com/gammons/slk/internal/ids"
@@ -81,6 +82,7 @@ func (r reactionAdapter) RecordFrecent(emoji string) {
 type InteractionServiceFuncs struct {
 	PressAttachmentAction func(channelID ids.ChannelID, messageTS ids.MessageTS,
 		attachmentID int, callbackID, serviceID string, action blocks.LegacyAction, ephemeral bool) error
+	PressBlockAction func(teamID string, channelID ids.ChannelID, messageTS ids.MessageTS, serviceID, blockID string, action blocks.ActionElement) error
 }
 
 // NewInteractionService builds an InteractionService from fns. Used by
@@ -99,10 +101,20 @@ func (i interactionAdapter) PressAttachmentAction(channelID ids.ChannelID, messa
 	return i.fns.PressAttachmentAction(channelID, messageTS, attachmentID, callbackID, serviceID, action, ephemeral)
 }
 
+func (i interactionAdapter) PressBlockAction(teamID string, channelID ids.ChannelID, messageTS ids.MessageTS,
+	serviceID, blockID string, action blocks.ActionElement) error {
+	if i.fns.PressBlockAction == nil {
+		return errors.ErrUnsupported
+	}
+	return i.fns.PressBlockAction(teamID, channelID, messageTS, serviceID, blockID, action)
+}
+
 // CommandServiceFuncs bundles the closures behind a CommandService. A nil
-// func makes its method return errors.ErrUnsupported.
+// Run makes Run return errors.ErrUnsupported. A nil List makes List
+// return nil.
 type CommandServiceFuncs struct {
-	Run func(teamID string, channelID ids.ChannelID, threadTS ids.ThreadTS, command, args string) error
+	Run  func(teamID string, channelID ids.ChannelID, threadTS ids.ThreadTS, command, args string) error
+	List func() []SlashCommand
 }
 
 // NewCommandService builds a CommandService from fns. Used by
@@ -118,6 +130,72 @@ func (c commandAdapter) Run(teamID string, channelID ids.ChannelID, threadTS ids
 		return errors.ErrUnsupported
 	}
 	return c.fns.Run(teamID, channelID, threadTS, command, args)
+}
+
+// DraftServiceFuncs bundles the closures behind a DraftService. A nil
+// func makes its method return errors.ErrUnsupported.
+type DraftServiceFuncs struct {
+	Load                func(teamID string) ([]Draft, error)
+	Save                func(key DraftKey, text string, edited time.Time, current func() bool) (DraftSaveResult, error)
+	Discard             func(key DraftKey) error
+	Delete              func(teamID, draftID string) error
+	Schedule            func(key DraftKey, text string, at time.Time, broadcast bool) (Draft, error)
+	CleanScheduledDraft func(key DraftKey, cleanup DraftCleanup) (Draft, error)
+}
+
+// NewDraftService builds a DraftService from fns. Used by
+// cmd/slk/main.go (production wiring) and tests.
+func NewDraftService(fns DraftServiceFuncs) DraftService { return draftAdapter{fns: fns} }
+
+type draftAdapter struct{ fns DraftServiceFuncs }
+
+func (d draftAdapter) Load(teamID string) ([]Draft, error) {
+	if d.fns.Load == nil {
+		return nil, errors.ErrUnsupported
+	}
+	return d.fns.Load(teamID)
+}
+
+func (d draftAdapter) Save(key DraftKey, text string, edited time.Time, current func() bool) (DraftSaveResult, error) {
+	if d.fns.Save == nil {
+		return DraftSaveResult{}, errors.ErrUnsupported
+	}
+	return d.fns.Save(key, text, edited, current)
+}
+
+func (d draftAdapter) Discard(key DraftKey) error {
+	if d.fns.Discard == nil {
+		return errors.ErrUnsupported
+	}
+	return d.fns.Discard(key)
+}
+
+func (d draftAdapter) Delete(teamID, draftID string) error {
+	if d.fns.Delete == nil {
+		return errors.ErrUnsupported
+	}
+	return d.fns.Delete(teamID, draftID)
+}
+
+func (d draftAdapter) Schedule(key DraftKey, text string, at time.Time, broadcast bool) (Draft, error) {
+	if d.fns.Schedule == nil {
+		return Draft{}, errors.ErrUnsupported
+	}
+	return d.fns.Schedule(key, text, at, broadcast)
+}
+
+func (d draftAdapter) CleanScheduledDraft(key DraftKey, cleanup DraftCleanup) (Draft, error) {
+	if d.fns.CleanScheduledDraft == nil {
+		return Draft{}, errors.ErrUnsupported
+	}
+	return d.fns.CleanScheduledDraft(key, cleanup)
+}
+
+func (c commandAdapter) List() []SlashCommand {
+	if c.fns.List == nil {
+		return nil
+	}
+	return c.fns.List()
 }
 
 // ThreadServiceFuncs is the closure bundle accepted by
@@ -314,6 +392,7 @@ type ChannelServiceFuncs struct {
 	FetchOlder          OlderMessagesFetchFunc
 	FetchAround         func(channelID ids.ChannelID, ts ids.MessageTS) Msg
 	ReadCache           ChannelCacheReadFunc
+	ReadCacheRange      func(channelID ids.ChannelID, oldestTS, newestTS ids.MessageTS) []MessageItem
 	SyncedAt            func(channelID ids.ChannelID) int64
 	MarkRead            func(channelID ids.ChannelID, ts ids.MessageTS) Msg
 	Lookup              ChannelLookupFunc
@@ -322,7 +401,10 @@ type ChannelServiceFuncs struct {
 	MembershipFetch     func(channelID ids.ChannelID)
 	OpenConversation    func(userIDs []string, requestID uint64) Cmd
 	SearchRemote        func(query string) []ChannelFinderItem
+	SearchUsers         func(query, currentChannel string, topUsers []string) []UserMatch
 	MessagingCapability func(channelID ids.ChannelID) Cmd
+	SetStarred          func(teamID ids.TeamID, channelID ids.ChannelID, starred bool) Cmd
+	Info                func(ctx context.Context, teamID ids.TeamID, channelID ids.ChannelID) (ChannelInfo, error)
 }
 
 // NewChannelService builds a ChannelService from a
@@ -361,6 +443,13 @@ func (c channelAdapter) ReadCache(channelID ids.ChannelID) []MessageItem {
 		return nil
 	}
 	return c.fns.ReadCache(channelID)
+}
+
+func (c channelAdapter) ReadCacheRange(channelID ids.ChannelID, oldestTS, newestTS ids.MessageTS) []MessageItem {
+	if c.fns.ReadCacheRange == nil {
+		return nil
+	}
+	return c.fns.ReadCacheRange(channelID, oldestTS, newestTS)
 }
 
 func (c channelAdapter) SyncedAt(channelID ids.ChannelID) int64 {
@@ -412,6 +501,13 @@ func (c channelAdapter) SearchRemote(query string) []ChannelFinderItem {
 	return c.fns.SearchRemote(query)
 }
 
+func (c channelAdapter) SearchUsers(query, currentChannel string, topUsers []string) []UserMatch {
+	if c.fns.SearchUsers == nil {
+		return nil
+	}
+	return c.fns.SearchUsers(query, currentChannel, topUsers)
+}
+
 func (c channelAdapter) OpenConversation(userIDs []string, requestID uint64) Cmd {
 	if c.fns.OpenConversation == nil {
 		return nil
@@ -424,6 +520,20 @@ func (c channelAdapter) MessagingCapability(channelID ids.ChannelID) Cmd {
 		return nil
 	}
 	return c.fns.MessagingCapability(channelID)
+}
+
+func (c channelAdapter) SetStarred(teamID ids.TeamID, channelID ids.ChannelID, starred bool) Cmd {
+	if c.fns.SetStarred == nil {
+		return nil
+	}
+	return c.fns.SetStarred(teamID, channelID, starred)
+}
+
+func (c channelAdapter) Info(ctx context.Context, teamID ids.TeamID, channelID ids.ChannelID) (ChannelInfo, error) {
+	if c.fns.Info == nil {
+		return ChannelInfo{}, errors.ErrUnsupported
+	}
+	return c.fns.Info(ctx, teamID, channelID)
 }
 
 // SearchServiceFuncs is the closure bundle accepted by
@@ -488,7 +598,7 @@ type DesktopServiceFuncs struct {
 	ReadClipboard func(f ClipboardFormat) []byte
 	Stat          func(path string) (fs.FileInfo, error)
 	SaveThread    func(parent MessageItem, replies []MessageItem, userNames, channelNames map[string]string, channelName string) (string, error)
-	ReportStatus  func(unread, otherUnread int, workspace, title string)
+	ReportStatus  func(unread, otherUnread, mentions int, workspace, title string)
 }
 
 // NewDesktopService builds a DesktopService from a DesktopServiceFuncs bundle.
@@ -527,11 +637,11 @@ func (d desktopAdapter) SaveThread(parent MessageItem, replies []MessageItem, us
 	return d.fns.SaveThread(parent, replies, userNames, channelNames, channelName)
 }
 
-func (d desktopAdapter) ReportStatus(unread, otherUnread int, workspace, title string) {
+func (d desktopAdapter) ReportStatus(unread, otherUnread, mentions int, workspace, title string) {
 	if d.fns.ReportStatus == nil {
 		return
 	}
-	d.fns.ReportStatus(unread, otherUnread, workspace, title)
+	d.fns.ReportStatus(unread, otherUnread, mentions, workspace, title)
 }
 
 // NewEditorService builds an EditorService from closures. A nil
@@ -575,13 +685,30 @@ func (e editorAdapter) TakeDraft(path string) (string, error) {
 func NewPresenceService(
 	setStatus func(action PresenceAction, snoozeMinutes int),
 	sendTyping func(channelID string),
+	setCustomStatus func(text, emoji string, expiration int64),
+	recentStatuses func(teamID string) ([]RecentStatus, error),
 ) PresenceService {
-	return presenceAdapter{setStatus: setStatus, sendTyping: sendTyping}
+	return presenceAdapter{setStatus: setStatus, sendTyping: sendTyping, setCustomStatus: setCustomStatus, recentStatuses: recentStatuses}
 }
 
 type presenceAdapter struct {
-	setStatus  func(action PresenceAction, snoozeMinutes int)
-	sendTyping func(channelID string)
+	setStatus       func(action PresenceAction, snoozeMinutes int)
+	sendTyping      func(channelID string)
+	setCustomStatus func(text, emoji string, expiration int64)
+	recentStatuses  func(teamID string) ([]RecentStatus, error)
+}
+
+func (p presenceAdapter) RecentStatuses(teamID string) ([]RecentStatus, error) {
+	if p.recentStatuses == nil {
+		return nil, nil
+	}
+	return p.recentStatuses(teamID)
+}
+
+func (p presenceAdapter) SetCustomStatus(text, emoji string, expiration int64) {
+	if p.setCustomStatus != nil {
+		p.setCustomStatus(text, emoji, expiration)
+	}
 }
 
 func (p presenceAdapter) SetStatus(action PresenceAction, snoozeMinutes int) {
@@ -619,6 +746,52 @@ func (s settingsAdapter) SaveSidebarWidth(width int) {
 	if s.saveSidebarWidth != nil {
 		s.saveSidebarWidth(width)
 	}
+}
+
+// NewSuppressionService builds a SuppressionService from closures. A
+// nil rules hides nothing; a nil add or remove reports
+// ErrSuppressionUnsupported.
+func NewSuppressionService(
+	rules func(teamID string) *Suppression,
+	add func(teamID string, rule SuppressRule) error,
+	remove func(teamID string, rule SuppressRule) error,
+) SuppressionService {
+	return suppressionAdapter{rules: rules, add: add, remove: remove}
+}
+
+// ErrSuppressionUnsupported is what a SuppressionService built without
+// add or remove returns from them.
+var ErrSuppressionUnsupported = errors.New("suppression rules cannot be saved")
+
+// ErrSuppressRuleNotEditable is Remove's answer for a rule its store
+// holds in a form it cannot remove (config.toml written by hand): the
+// user removes it there.
+var ErrSuppressRuleNotEditable = errors.New("rule is not in a form slk can remove; edit config.toml")
+
+type suppressionAdapter struct {
+	rules       func(teamID string) *Suppression
+	add, remove func(teamID string, rule SuppressRule) error
+}
+
+func (s suppressionAdapter) Rules(teamID string) *Suppression {
+	if s.rules == nil {
+		return nil
+	}
+	return s.rules(teamID)
+}
+
+func (s suppressionAdapter) Add(teamID string, rule SuppressRule) error {
+	if s.add == nil {
+		return ErrSuppressionUnsupported
+	}
+	return s.add(teamID, rule)
+}
+
+func (s suppressionAdapter) Remove(teamID string, rule SuppressRule) error {
+	if s.remove == nil {
+		return ErrSuppressionUnsupported
+	}
+	return s.remove(teamID, rule)
 }
 
 // NewUnreadService builds an UnreadService from closures.
@@ -699,6 +872,26 @@ func NewAvatarService(avatar, replyAvatar func(userID string) string) AvatarServ
 }
 
 type avatarAdapter struct{ avatar, replyAvatar func(userID string) string }
+
+// NewSixelAvatarService is NewAvatarService with sixel avatars: sixel
+// returns userID's avatar as sixel bytes and their placement key, or
+// ok false while it isn't available. A nil sixel makes it the plain
+// AvatarService.
+func NewSixelAvatarService(avatar, replyAvatar func(userID string) string, sixel func(userID string) (key string, bytes []byte, ok bool)) AvatarService {
+	if sixel == nil {
+		return NewAvatarService(avatar, replyAvatar)
+	}
+	return sixelAvatarAdapter{avatarAdapter{avatar: avatar, replyAvatar: replyAvatar}, sixel}
+}
+
+type sixelAvatarAdapter struct {
+	avatarAdapter
+	sixel func(userID string) (key string, bytes []byte, ok bool)
+}
+
+func (a sixelAvatarAdapter) SixelAvatar(userID string) (string, []byte, bool) {
+	return a.sixel(userID)
+}
 
 func (a avatarAdapter) Avatar(userID string) string {
 	if a.avatar == nil {

@@ -85,7 +85,7 @@ const (
 	draftDeletedJSON = `{"id":"Dr05","date_created":1700000800,"last_updated_ts":"1700000900.5","is_deleted":true,"is_sent":false,` +
 		`"destinations":[{"channel_id":"C123","broadcast":false}],"blocks":[]}`
 
-	draftChannelOut = `{"id":"Dr01","text":"hello **world**","destinations":[{"channel_id":"C123"}],` +
+	draftChannelOut = `{"id":"Dr01","text":"hello *world*","destinations":[{"channel_id":"C123"}],` +
 		`"last_updated_ts":"1700000100.123","date_created":1700000000}`
 	draftThreadOut = `{"id":"Dr02","text":"- one\n- two","destinations":[{"channel_id":"C123","thread_ts":"1700000001.000200"}],` +
 		`"last_updated_ts":"1700000300.1234560","date_created":1700000200,"file_ids":["F1"]}`
@@ -94,7 +94,7 @@ const (
 )
 
 func draftsListBody(drafts ...string) string {
-	return `{"ok":true,"drafts":[` + strings.Join(drafts, ",") + `],"response_metadata":{"next_cursor":""}}`
+	return `{"ok":true,"drafts":[` + strings.Join(drafts, ",") + `],"has_more":false}`
 }
 
 var uuidV4Re = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
@@ -109,9 +109,10 @@ func TestDraftListOutputShape(t *testing.T) {
 	})
 	code, out, errOut := runRead(t, srv, "message", "draft", "list")
 	wantOut(t, code, out, errOut, `{"drafts":[`+draftChannelOut+`,`+draftThreadOut+`,`+draftScheduledOut+`]}`)
+	// Upstream's ListDrafts: the web client's boot page size.
 	form := srv.requestTo(t, "/api/drafts.list").form
-	if form.Get("is_active") != "true" || form.Get("limit") != "20" {
-		t.Errorf("drafts.list form = %v, want is_active=true limit=20", form)
+	if form.Get("is_active") != "true" || form.Get("limit") != "25" {
+		t.Errorf("drafts.list form = %v, want is_active=true limit=25", form)
 	}
 }
 
@@ -127,17 +128,19 @@ func TestDraftListAllAndLimit(t *testing.T) {
 		// Slack sent three; --limit cuts the output to two.
 		wantOut(t, code, out, errOut, `{"drafts":[`+draftChannelOut+`,`+draftThreadOut+`]}`)
 		form := srv.requestTo(t, "/api/drafts.list").form
-		if _, ok := form["is_active"]; ok || form.Get("limit") != "2" {
-			t.Errorf("%q: drafts.list form = %v, want no is_active and limit=2", args, form)
+		if _, ok := form["is_active"]; ok || form.Get("limit") != "25" {
+			t.Errorf("%q: drafts.list form = %v, want no is_active and limit=25", args, form)
 		}
 	}
 }
 
-func TestDraftListFollowsCursorUpToLimit(t *testing.T) {
+// Pages follow upstream's ListDrafts: has_more, and next_ts the oldest
+// last_updated_ts so far (drafts_list.json).
+func TestDraftListFollowsNextTS(t *testing.T) {
 	srv := newFormFake(t, map[string]func(url.Values) string{
 		"/api/drafts.list": func(form url.Values) string {
-			if form.Get("cursor") == "" {
-				return `{"ok":true,"drafts":[` + draftChannelJSON + `],"response_metadata":{"next_cursor":"page2"}}`
+			if form.Get("next_ts") == "" {
+				return `{"ok":true,"drafts":[` + draftChannelJSON + `],"has_more":true}`
 			}
 			return draftsListBody(draftThreadJSON)
 		},
@@ -145,8 +148,8 @@ func TestDraftListFollowsCursorUpToLimit(t *testing.T) {
 	code, out, errOut := runRead(t, srv, "message", "draft", "list", "--limit", "5")
 	wantOut(t, code, out, errOut, `{"drafts":[`+draftChannelOut+`,`+draftThreadOut+`]}`)
 	reqs := srv.requestsTo("/api/drafts.list")
-	if len(reqs) != 2 || reqs[1].form.Get("cursor") != "page2" {
-		t.Errorf("drafts.list requests = %d, second cursor %q", len(reqs), reqs[len(reqs)-1].form.Get("cursor"))
+	if len(reqs) != 2 || reqs[1].form.Get("next_ts") != "1700000100.123" {
+		t.Errorf("drafts.list requests = %d, second next_ts %q", len(reqs), reqs[len(reqs)-1].form.Get("next_ts"))
 	}
 }
 
@@ -174,8 +177,8 @@ func TestDraftCreateTargets(t *testing.T) {
 		args     []string
 		wantDest string
 	}{
-		{"channel ID", []string{"C123", "hi"}, `[{"channel_id":"C123","broadcast":false}]`},
-		{"#name, flag first", []string{"--workspace", "acme", "#general", "hi"}, `[{"channel_id":"C123","broadcast":false}]`},
+		{"channel ID", []string{"C123", "hi"}, `[{"channel_id":"C123"}]`},
+		{"#name, flag first", []string{"--workspace", "acme", "#general", "hi"}, `[{"channel_id":"C123"}]`},
 		{"link to a top-level message drafts in its thread", []string{writeMsgLink, "hi"},
 			`[{"channel_id":"C123","thread_ts":"1700000001.000200","broadcast":false}]`},
 		{"link into a thread drafts in that thread", []string{writeThreadLink, "hi"},
@@ -218,16 +221,16 @@ func TestDraftCreateTargets(t *testing.T) {
 	}
 }
 
-// The text goes through mrkdwn.Convert, as message send does: markdown
-// becomes rich_text styles, not literal asterisks.
-func TestDraftCreateConvertsMarkdown(t *testing.T) {
+// The text goes through mrkdwn.Convert, as message send does: Slack
+// mrkdwn becomes rich_text styles, not literal asterisks.
+func TestDraftCreateConvertsMrkdwn(t *testing.T) {
 	srv := draftCreateFake(t)
-	code, _, errOut := runRead(t, srv, "message", "draft", "create", "C123", "--", "- **bold** item")
+	code, _, errOut := runRead(t, srv, "message", "draft", "create", "C123", "--", "- *bold* item")
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %s", code, errOut)
 	}
 	blocks := srv.requestTo(t, "/api/drafts.create").form.Get("blocks")
-	if !strings.Contains(blocks, `"rich_text_list"`) || !strings.Contains(blocks, `"bold":true`) || strings.Contains(blocks, "**") {
+	if !strings.Contains(blocks, `"rich_text_list"`) || !strings.Contains(blocks, `"bold":true`) || strings.Contains(blocks, "*") {
 		t.Errorf("blocks = %s, want a bullet list with a bold run", blocks)
 	}
 }
@@ -268,42 +271,41 @@ func TestDraftUpdateKeepsDestinationAndFiles(t *testing.T) {
 	}
 	form := srv.requestTo(t, "/api/drafts.update").form
 	want := map[string]string{
-		"draft_id":               "Dr02",
-		"destinations":           `[{"channel_id":"C123","thread_ts":"1700000001.000200","broadcast":false}]`,
-		"file_ids":               `["F1"]`,
-		"client_last_updated_ts": "1700000300.1234560",
+		"draft_id":         "Dr02",
+		"destinations":     `[{"channel_id":"C123","thread_ts":"1700000001.000200","broadcast":false}]`,
+		"file_ids":         `["F1"]`,
+		"is_from_composer": "false", // the draft's own value
+		"attachments":      "[]",
 	}
 	for k, v := range want {
 		if form.Get(k) != v {
 			t.Errorf("%s = %q, want %q", k, form.Get(k), v)
 		}
 	}
-	// Not needed: an update without it leaves the draft's
-	// is_from_composer=false (seen live 2026-11-13, see UpdateDraft).
-	if _, ok := form["is_from_composer"]; ok {
-		t.Errorf("is_from_composer sent on update; only create sends it")
-	}
 	if !strings.Contains(form.Get("blocks"), `"text":"new text"`) {
 		t.Errorf("blocks = %s", form.Get("blocks"))
 	}
-	if !uuidV4Re.MatchString(form.Get("client_msg_id")) {
-		t.Errorf("client_msg_id = %q", form.Get("client_msg_id"))
-	}
 }
 
-// client_last_updated_ts goes back padded to 7 decimal places, as
-// agent-slack's padDraftTs does: Slack refuses "1700000100.123".
-func TestDraftUpdatePadsLastUpdatedTS(t *testing.T) {
+// client_last_updated_ts is the edit time in unix ms, as the web client
+// sends it (drafts_update_autosave.json), and a "Save as draft" draft
+// stays one (is_from_composer=true goes back).
+func TestDraftUpdateSendsEditTimeAndKeepsComposerFlag(t *testing.T) {
+	saved := strings.Replace(draftChannelJSON, `"is_from_composer":false`, `"is_from_composer":true`, 1)
 	srv := newFormFake(t, map[string]func(url.Values) string{
-		"/api/drafts.list":   readFixed(draftsListBody(draftChannelJSON)),
-		"/api/drafts.update": readFixed(`{"ok":true,"draft":` + draftChannelJSON + `}`),
+		"/api/drafts.list":   readFixed(draftsListBody(saved)),
+		"/api/drafts.update": readFixed(`{"ok":true,"draft":` + saved + `}`),
 	})
 	code, _, errOut := runRead(t, srv, "message", "draft", "update", "--", "Dr01", "-x")
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %s", code, errOut)
 	}
-	if got := srv.requestTo(t, "/api/drafts.update").form.Get("client_last_updated_ts"); got != "1700000100.1230000" {
-		t.Errorf("client_last_updated_ts = %q, want 1700000100.1230000", got)
+	form := srv.requestTo(t, "/api/drafts.update").form
+	if got := form.Get("client_last_updated_ts"); !regexp.MustCompile(`^[0-9]{13}$`).MatchString(got) {
+		t.Errorf("client_last_updated_ts = %q, want unix ms", got)
+	}
+	if got := form.Get("is_from_composer"); got != "true" {
+		t.Errorf("is_from_composer = %q, want the draft's own true", got)
 	}
 }
 
@@ -329,8 +331,7 @@ func TestDraftUpdateAndDeleteNotFound(t *testing.T) {
 
 // The draft to update or delete is looked up among the active drafts
 // first (is_active=true). An account's sent and deleted drafts can fill
-// every page the lookup reads (agentDraftPages); a live draft must
-// still be found.
+// every page the lookup reads; a live draft must still be found.
 func TestDraftLookupFindsActiveDraftPastLongHistory(t *testing.T) {
 	for _, args := range [][]string{
 		{"message", "draft", "update", "Dr02", "x"},
@@ -342,8 +343,7 @@ func TestDraftLookupFindsActiveDraftPastLongHistory(t *testing.T) {
 					return draftsListBody(draftThreadJSON)
 				}
 				// All drafts: page after page of sent ones, Dr02 never reached.
-				n := form.Get("cursor") + "x"
-				return `{"ok":true,"drafts":[` + draftSentJSON + `],"response_metadata":{"next_cursor":"` + n + `"}}`
+				return `{"ok":true,"drafts":[` + draftSentJSON + `],"has_more":true}`
 			},
 			"/api/drafts.update": readFixed(`{"ok":true,"draft":` + draftThreadJSON + `}`),
 			"/api/drafts.delete": readFixed(`{"ok":true}`),
@@ -403,7 +403,7 @@ func TestDraftDeleteRefusesScheduledDraft(t *testing.T) {
 	})
 	code, out, errOut := runRead(t, srv, "message", "draft", "delete", "Dr03")
 	wantFail(t, code, out, errOut, 1, "scheduled")
-	for _, want := range []string{"cancel", "in Slack"} {
+	for _, want := range []string{"cancel", "slk message scheduled cancel Dr03"} {
 		if !strings.Contains(errOut, want) {
 			t.Errorf("stderr %q lacks %q", errOut, want)
 		}
@@ -418,8 +418,8 @@ func TestDraftDelete(t *testing.T) {
 	code, out, errOut := runRead(t, srv, "message", "draft", "delete", "Dr01")
 	wantOut(t, code, out, errOut, `{"ok":true,"id":"Dr01"}`)
 	form := srv.requestTo(t, "/api/drafts.delete").form
-	if form.Get("draft_id") != "Dr01" || form.Get("client_last_updated_ts") != "1700000100.1230000" {
-		t.Errorf("drafts.delete form = %v", form)
+	if form.Get("draft_id") != "Dr01" || !regexp.MustCompile(`^[0-9]{13}$`).MatchString(form.Get("client_last_updated_ts")) {
+		t.Errorf("drafts.delete form = %v, want draft_id=Dr01 and client_last_updated_ts in unix ms", form)
 	}
 }
 
@@ -507,7 +507,7 @@ func TestDraftUpdateDMDestinationDropsUserIDs(t *testing.T) {
 	if code, _, errOut := runRead(t, srv, "message", "draft", "update", "Dr09", "new"); code != 0 {
 		t.Fatalf("exit %d, stderr %s", code, errOut)
 	}
-	if got, want := srv.requestTo(t, "/api/drafts.update").form.Get("destinations"), `[{"channel_id":"D1","broadcast":false}]`; got != want {
+	if got, want := srv.requestTo(t, "/api/drafts.update").form.Get("destinations"), `[{"channel_id":"D1"}]`; got != want {
 		t.Errorf("destinations = %s, want %s", got, want)
 	}
 }

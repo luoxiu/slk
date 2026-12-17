@@ -36,8 +36,10 @@ type (
 	DividerBlock     = blocks.DividerBlock
 	ImageBlock       = blocks.ImageBlock
 	ActionsBlock     = blocks.ActionsBlock
+	InputBlock       = blocks.InputBlock
 	UnknownBlock     = blocks.UnknownBlock
 	RichTextBlock    = blocks.RichTextBlock
+	TableBlock       = blocks.TableBlock
 	AccessoryElement = blocks.AccessoryElement
 	ImageAccessory   = blocks.ImageAccessory
 	LabelAccessory   = blocks.LabelAccessory
@@ -60,12 +62,23 @@ type RenderResult struct {
 	SixelRows   map[int]SixelEntry      // sixel sentinel rows keyed by row index into Lines (same coord system as HitRect.RowStart)
 	Height      int                     // == len(Lines); cached for caller's row math
 	Hits        []HitRect               // clickable image footprints
+	ActionHits  []ActionHit             // rendered actions-block buttons (same row/col system as Lines)
 	Interactive bool                    // any interactive element rendered
+}
+
+// ActionHit is the footprint of one element of an actions block, in the
+// coordinate system of RenderResult.Lines. BlockID and ActionID identify
+// the element the way a press echoes it (a caller that cannot press the
+// element ignores the hit); Rows are 0-based and ColEnd is exclusive.
+type ActionHit struct {
+	BlockID, ActionID string
+	RowStart, RowEnd  int
+	ColStart, ColEnd  int
 }
 
 // SixelEntry is one sixel image's pre-encoded bytes plus its
 // halfblock-equivalent fallback for partial-visibility frames.
-// Mirrors internal/ui/messages.sixelEntry exactly so the integration
+// Mirrors internal/ui/messages.SixelImage exactly so the integration
 // site can copy the contents without conversion.
 type SixelEntry struct {
 	// Key is the fetcher's cache key for the image (the "BK-" URL
@@ -137,7 +150,10 @@ type Context struct {
 	CellPixels  image.Point
 	MaxRows     int // for full-size image blocks
 	MaxCols     int
-	UserNames   map[string]string // for resolving <@U…> mentions in mrkdwn
+	// Policy decides which image URLs load ([general]
+	// image_loading). Nil loads every URL.
+	Policy    *imgpkg.LoadPolicy
+	UserNames map[string]string // for resolving <@U…> mentions in mrkdwn
 	// SendMsg is a tea.Cmd-style callback typed as func(any) so this
 	// package does not need to import bubbletea. Used by image-block
 	// prefetchers to signal completion. May be nil; when nil, image
@@ -158,6 +174,21 @@ type Context struct {
 	// RenderPlainText expands emoji in headers and control labels without
 	// interpreting mrkdwn or mentions. May be nil; then text stays unchanged.
 	RenderPlainText func(s string) string
+
+	// RenderCode draws preformatted text (a table laid out by
+	// TableToText) as the host's code block, exactly width display
+	// columns wide and hard-wrapped to fit. The host wires this to the
+	// same code-block renderer the message body uses. The text must not
+	// be read as mrkdwn. When nil, the text is drawn plain, hard-wrapped
+	// to width.
+	RenderCode func(code string, width int) string
+
+	// RenderBody renders mrkdwn the way the host renders the message
+	// body, wrapped to width: code blocks styled at that width, search
+	// matches highlighted. Render draws rich_text the body does not
+	// take (BodyBlocks) with it. When nil, RenderText and WrapText are
+	// used instead.
+	RenderBody func(s string, width int) string
 
 	// WrapText word-wraps an ANSI-styled string to the given display
 	// width. The host wires this to internal/ui/messages.WordWrap.

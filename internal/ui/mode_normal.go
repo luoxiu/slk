@@ -29,6 +29,7 @@ import (
 	"charm.land/bubbles/v2/key"
 	tea "charm.land/bubbletea/v2"
 
+	"github.com/gammons/slk/internal/ui/styles"
 	"github.com/gammons/slk/internal/ui/themeswitcher"
 )
 
@@ -70,6 +71,14 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		return a.handleJumpChord(msg)
 	}
 
+	// A Home tab fills the messages region in place of the channel: the
+	// pane's selection is not on screen, so keys that act on it are
+	// ignored rather than acting on a hidden message. b presses the
+	// tab's buttons and t returns to messages (both handled below).
+	if a.view == ViewAppHome && a.focusedPanel == PanelMessages && a.appHomeMessageOp(msg) {
+		return nil
+	}
+
 	// Reaction-nav sub-state (intercept before normal keys).
 	if p, channelID, ok := a.focusedContentPane(); ok && p.ReactionNavActive() {
 		return a.handleReactionNav(p, channelID, msg)
@@ -83,6 +92,17 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 
 	switch {
 	case key.Matches(msg, a.keys.InsertMode):
+		if a.view == ViewDrafts && a.focusedPanel == PanelMessages {
+			return toastWithClear(a, "Open a draft to edit it", 2*time.Second)
+		}
+		if a.view == ViewAppHome && !(a.focusedPanel == PanelThread && a.threadVisible) {
+			// The messages region draws the Home tab, which has no
+			// composer: every path here (messages, sidebar or rail
+			// focus) would type into a hidden box. A visible thread
+			// keeps its own composer. Returning to Messages is one key
+			// away.
+			return toastWithClear(a, "Press t for the messages tab", 2*time.Second)
+		}
 		// In the Threads view there is no main compose box -- the
 		// only way to type is into the right-side thread panel's
 		// compose. Force focus there even when the threads list
@@ -112,6 +132,13 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		a.cancelEdit()
 		a.SetMode(ModeNormal)
 		a.compose.Blur()
+		if a.view == ViewAppHome && a.focusedPanel == PanelMessages {
+			// Esc leaves the Home tab for the conversation's messages,
+			// like the same key leaving insert mode. A thread panel
+			// stays open: the two tabs are independent.
+			a.view = ViewChannels
+			return nil
+		}
 		if a.threadVisible {
 			a.closeThreadByUser()
 		}
@@ -122,6 +149,11 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		return nil
 
 	case key.Matches(msg, a.keys.SearchMode):
+		// With the channel list focused, `/` filters it by name (#410).
+		if a.focusedPanel == PanelSidebar && a.sidebarVisible {
+			a.beginSidebarFilter()
+			return nil
+		}
 		// Spec scopes `/` to the channel message pane in v1: no-op
 		// while the thread panel has focus.
 		if a.focusedPanel == PanelThread {
@@ -142,6 +174,7 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 
 	case key.Matches(msg, a.keys.WorkspaceSearch):
 		a.searchResults.Open()
+		a.searchResults.SetCompletions(a.searchCompletions())
 		a.SetMode(ModeWorkspaceSearch)
 		return nil
 
@@ -152,7 +185,7 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		// Activity. Mirrors :activity and clicking the sidebar row.
 		if a.view == ViewActivity {
 			a.view = ViewChannels
-			a.sidebar.SetActivityActive(false)
+			a.sidebar.ClearActiveView()
 			if a.activeChannelID != "" {
 				a.sidebar.SelectByID(a.activeChannelID)
 			}
@@ -162,6 +195,11 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		a.sidebar.SelectActivityRow()
 		return func() tea.Msg { return ActivityViewActivatedMsg{} }
 
+	case (a.view == ViewAppHome || a.focusedPanel == PanelMessages) && key.Matches(msg, a.keys.AppHome):
+		// An app DM with a Home tab: t switches between the tab and the
+		// conversation's messages. A conversation without one ignores it.
+		return a.toggleAppHome()
+
 	case key.Matches(msg, a.keys.Tab):
 		a.FocusNext()
 
@@ -170,6 +208,9 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 
 	case key.Matches(msg, a.keys.ToggleSidebar):
 		a.ToggleSidebar()
+
+	case key.Matches(msg, a.keys.ToggleWorkspaceRail):
+		a.ToggleWorkspaceRail()
 
 	case key.Matches(msg, a.keys.SidebarGrow):
 		a.sidebar.GrowWidth()
@@ -188,6 +229,14 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 
 	case key.Matches(msg, a.keys.ToggleFullscreen):
 		a.fullscreen = !a.fullscreen
+		if a.fullscreen && a.focusedPanel == PanelWorkspace {
+			// The rail is not drawn full-screen: move to the sidebar,
+			// or the messages pane when the sidebar is hidden.
+			a.focusedPanel = PanelMessages
+			if a.sidebarVisible {
+				a.focusedPanel = PanelSidebar
+			}
+		}
 
 	case key.Matches(msg, a.keys.NavBack):
 		if cmd := a.navigateBack(); cmd != nil {
@@ -210,7 +259,7 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		}
 
 	case key.Matches(msg, a.keys.Left):
-		a.FocusPrev()
+		a.FocusLeft()
 
 	case key.Matches(msg, a.keys.Right):
 		a.FocusNext()
@@ -263,6 +312,7 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		// workspace name.
 		header := "Theme for " + a.activeTeamName()
 		a.themeSwitcher.OpenWithScope(themeswitcher.ScopeWorkspace, header)
+		a.themeSwitcher.Highlight(styles.CurrentTheme())
 		a.SetMode(ModeThemeSwitcher)
 		return nil
 	case key.Matches(msg, a.keys.ThemeSwitcherGlobal):
@@ -279,10 +329,14 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 		pres, dndEnabled, dndEnd, _ := a.presence.Status(a.activeTeamID)
 		statusText, statusEmoji := a.presence.CustomStatus(a.currentUserID)
 		a.presenceMenu.SetCurrentCustomStatus(statusText, statusEmoji)
+		a.presenceMenu.SetCurrentStatusEmojiName(a.presence.CustomStatusEmojiName(a.currentUserID))
+		a.presenceMenu.SetRecent(a.recentStatuses[a.activeTeamID])
 		a.presenceMenu.OpenWith(header, pres, dndEnabled, dndEnd)
 		a.SetMode(ModePresenceMenu)
+		return a.fetchRecentStatuses()
 
 	case key.Matches(msg, a.keys.FuzzyFinder) || key.Matches(msg, a.keys.FuzzyFinderAlt):
+		a.channelFinder.SetUnread(a.sidebar.UnreadChannelIDs())
 		a.channelFinder.Open()
 		a.SetMode(ModeChannelFinder)
 
@@ -311,6 +365,11 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 	case key.Matches(msg, a.keys.SaveThread):
 		return a.saveThreadToFile()
 
+	case a.view == ViewAppHome && a.focusedPanel == PanelMessages && key.Matches(msg, a.keys.RespondButtons):
+		// The messages region draws the Home tab: b presses the tab's
+		// buttons rather than a message's.
+		return a.openAppHomeActions()
+
 	case key.Matches(msg, a.keys.RespondButtons):
 		return a.respondToSelected()
 
@@ -319,6 +378,9 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 
 	case key.Matches(msg, a.keys.CopyPermalink):
 		return a.copyPermalinkOfSelected()
+
+	case key.Matches(msg, a.keys.OpenInBrowser):
+		return a.openSelectedInBrowser()
 
 	case key.Matches(msg, a.keys.ForwardMessage):
 		return a.beginForwardOfSelected()
@@ -335,11 +397,26 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 	case key.Matches(msg, a.keys.OpenPreview):
 		return a.openImagePreviewOfSelected()
 
+	case key.Matches(msg, a.keys.LoadImages):
+		return a.loadImagesOfSelected()
+
 	case key.Matches(msg, a.keys.OpenLink):
 		return a.openLinksOfSelected()
 
+	case key.Matches(msg, a.keys.OpenSlackLink):
+		a.slackLinkInput = ""
+		a.slackLinkError = ""
+		a.SetMode(ModeOpenSlackLink)
+		return nil
+
 	case a.view == ViewActivity && key.Matches(msg, a.keys.ActivityUnread):
 		return func() tea.Msg { return ActivityToggleUnreadMsg{} }
+
+	case a.view == ViewDrafts && a.focusedPanel == PanelMessages && key.Matches(msg, a.keys.DownloadFile):
+		// d deletes the highlighted draft, as it does in :drafts. The
+		// channel pane's "download file" binding is the same key, and
+		// that pane is not on screen.
+		return a.deleteSelectedDraft()
 
 	case key.Matches(msg, a.keys.DownloadFile):
 		return a.downloadFilesOfSelected()
@@ -384,6 +461,15 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 	case key.Matches(msg, a.keys.PrevUnread):
 		return a.jumpToUnread(-1)
 
+	case key.Matches(msg, a.keys.NextMention):
+		return a.jumpToMention(1)
+
+	case key.Matches(msg, a.keys.PrevMention):
+		return a.jumpToMention(-1)
+
+	case key.Matches(msg, a.keys.Quote):
+		return a.quoteSelected()
+
 	case key.Matches(msg, a.keys.CloseThreadView):
 		// Lowercase q is "close thread view" when one is open; if
 		// no thread panel is visible it's a no-op (Q and Ctrl+C
@@ -397,6 +483,9 @@ func handleNormalMode(a *App, msg tea.KeyMsg) tea.Cmd {
 	case key.Matches(msg, a.keys.QuitConfirm):
 		a.openQuitConfirm()
 		return nil
+
+	case key.Matches(msg, a.keys.OpenInEditor):
+		return a.openMessageInEditor()
 
 	default:
 		// Number keys 1-9 switch workspaces.
@@ -428,6 +517,22 @@ func (a *App) jumpToUnread(dir int) tea.Cmd {
 	if !ok {
 		return toastWithClear(a, "No other unread channels", 2*time.Second)
 	}
+	return a.openSidebarChannel(id, name, chType)
+}
+
+// jumpToMention is jumpToUnread for channels with a mention badge
+// (@-mentions, broadcasts and unread DMs), so z/Z skip ordinary unread
+// traffic.
+func (a *App) jumpToMention(dir int) tea.Cmd {
+	id, name, chType, ok := a.sidebar.NextMention(a.activeChannelID, dir)
+	if !ok {
+		return toastWithClear(a, "No other channels with mentions", 2*time.Second)
+	}
+	return a.openSidebarChannel(id, name, chType)
+}
+
+// openSidebarChannel selects id in the sidebar and opens it.
+func (a *App) openSidebarChannel(id, name, chType string) tea.Cmd {
 	a.sidebar.SelectByID(id)
 	return func() tea.Msg {
 		return ChannelSelectedMsg{ID: id, Name: name, Type: chType}

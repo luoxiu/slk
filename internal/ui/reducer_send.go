@@ -54,6 +54,7 @@ import (
 	"github.com/gammons/slk/internal/ids"
 	"github.com/gammons/slk/internal/slack/mrkdwn"
 	"github.com/gammons/slk/internal/ui/messages"
+	"github.com/gammons/slk/internal/ui/messages/blockkit"
 	"github.com/gammons/slk/internal/ui/statusbar"
 )
 
@@ -251,6 +252,7 @@ func reduceNewMessage(a *App, m NewMessageMsg) tea.Cmd {
 		// An echo that no longer shows the preview being removed ends
 		// that removal.
 		a.previewRemovalEchoed(m.ChannelID, m.Message)
+		closed := a.closeChangedActionPrompt(m.ChannelID, m.Message)
 		for _, mm := range a.modelsForChannel(m.ChannelID) {
 			mm.UpdateMessageInPlace(m.Message)
 			// An edit that carries no room keeps the one already held.
@@ -265,7 +267,7 @@ func reduceNewMessage(a *App, m NewMessageMsg) tea.Cmd {
 				a.threadPanel.SetHuddleRoom(m.Message.TS, cloneHuddleRoom(m.Message.HuddleRoom))
 			}
 		}
-		return nil
+		return closed
 	}
 	// Skip the WS echo of our own optimistic add. The corresponding
 	// MessageSentMsg / ThreadReplySentMsg already updated the UI
@@ -497,7 +499,13 @@ func reduceSendMessage(a *App, m SendMessageMsg) tea.Cmd {
 	// placeholder and the swapped message render identically for
 	// the common case (no rich_text_block paragraph quirks).
 	localTS := a.selfSend.NextLocalTS()
-	optimisticText, _ := mrkdwn.Convert(m.Text)
+
+	optimisticText := m.Text
+	block := mrkdwn.Convert(m.Text)
+	if block != nil {
+		optimisticText = blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
+	}
+
 	for _, mm := range a.modelsForChannel(m.ChannelID) {
 		mm.AppendMessage(messages.MessageItem{
 			TS:        localTS,

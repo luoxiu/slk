@@ -3,15 +3,16 @@
 | Key | Mode | Action |
 |---|---|---|
 | `j` / `k` | Normal | Move down/up in channel list or messages |
-| `h` / `l` | Normal | Switch focus between panels |
+| `h` / `l` | Normal | Switch focus between panels; `h` from the sidebar focuses the workspace rail |
 | `Tab` / `Shift+Tab` | Normal | Cycle focus |
-| `Enter` | Normal (sidebar) | Open selected channel, or toggle a section header |
+| `Enter` | Normal (sidebar) | Open the selected channel, the Threads view, the Drafts view, or the Activity view (focus moves to the messages pane; `[sidebar] enter_keeps_focus = true` keeps it in the sidebar), or toggle a section header |
+| `j` / `k`, `Enter` | Normal (workspace rail) | Move the rail cursor; switch to that workspace |
 | `Space` | Normal (sidebar) | Toggle the selected section header (collapse/expand) |
-| `Enter` | Normal (message) | Open thread |
+| `Enter` | Normal (message) | Open thread (focus moves to the thread; `[sidebar] enter_keeps_focus = true` keeps it on the messages when the thread fits beside them) |
 | `i` | Normal | Enter insert mode |
 | `Esc` | Insert / Command | Return to normal mode |
 | `:` | Normal | Command prompt (`:ws`, `:marks`, `:sp`, … — see [[Commands]]) |
-| `?` / `:help` | Normal | Show every keybinding and `:` command; `/` filters the list |
+| `?` / `:help` | Normal | Show every keybinding and `:` command; `/` filters the list; `s` sorts it by key, and `/` then searches the key column only |
 | `:version` | Normal | Show the running build's version and commit (`slk --version` also prints the build date) |
 | `Tab` / `Shift+Tab` | Command | Complete the command name; press again to cycle through the matches, which the status bar lists beside the prompt |
 | `Enter` | Insert | Send message (`[compose] stay_in_insert_after_send = true` keeps insert mode for the next one, except after sending an attachment, which returns to normal mode while it uploads) |
@@ -20,6 +21,7 @@
 | `Ctrl+V` | Insert | Smart paste — image / file path / text (use `Ctrl+V`, not the terminal's `Ctrl+Shift+V`) |
 | `Ctrl+U` | Insert | Clear compose (text + pending attachments) |
 | `Ctrl+E` | Insert | Edit the draft in `$VISUAL` / `$EDITOR` (or `compose.editor`) |
+| `Ctrl+E` | Normal | Show the currently selected message in `$VISUAL` / `$EDITOR` (or `compose.editor`) |
 | `Ctrl+O` | Insert (thread) | Toggle "also send to channel" for the next thread reply |
 | `Ctrl+R` | Insert | Show / hide the draft preview: the draft as it will look once sent, above the box. Sending or leaving the box with `Esc` closes it |
 | `Alt+Enter` | Insert (thread) | Send thread reply and broadcast to channel (one-shot) |
@@ -28,28 +30,36 @@
 | `Down` | Insert | Next line; on the last line, jump to end of message |
 | `gg` / `G` | Normal | Jump to top / bottom |
 | `/` | Normal | Search in channel (vim-style; searches cached history of the current channel) |
+| `/` | Normal (sidebar) | Filter the channel list by name as you type (case- and accent-insensitive); `Up`/`Down` or `Ctrl+p`/`Ctrl+n` move through the matches, `Enter` opens the highlighted one, `Esc` clears the filter |
 | `n` / `N` | Normal | Next / previous search match (wraps) |
 | `a` / `A` | Normal | Jump to next / previous unread channel (wraps) |
+| `z` / `Z` | Normal | Jump to next / previous channel with a mention badge: @-mentions and unread DMs (wraps) |
 | `Ctrl+h` / `Ctrl+l` | Normal | Navigate back / forward through visited channels, returning to the message you were reading when you left (`Ctrl+k` also works) |
 | `Esc` | Normal (search active) | Clear active search |
 | `m{a-z}` | Normal (message) | Set a session mark on the selected message — lost when slk exits |
 | `m{A-Z}` | Normal (message) | Set a persistent mark — survives a restart |
-| `'{letter}` / `` `{letter} `` | Normal | Jump to a mark: opens the channel, loads history if needed, opens the thread and selects the reply |
+| `m{letter}` | Normal (sidebar) | Mark the highlighted conversation (channel or DM) — jumping to it opens the conversation at its latest message |
+| `'{letter}` / `` `{letter} `` | Normal | Jump to a mark: opens the channel, loads history if needed, opens the thread and selects the reply; a conversation mark opens at the latest message |
 | `''` / ` `` ` | Normal | Back-jump to where you jumped from; press again to return |
 | `p` | Normal (thread open) | Go to the open thread's message in its channel (closes the thread; `''` returns to it) |
 | `:marks` | Normal | List every mark in the workspace with its channel and message preview |
 | `:delmarks abc` | Normal | Delete marks by letter (`:delmarks a b c` works too) |
 | `Backspace` | Marks overlay | Delete the selected mark |
-| `Ctrl+f` | Any | Search workspace (Slack server-side; supports modifiers like `from:@user`, `in:#channel`, `before:YYYY-MM-DD`) |
+| `Ctrl+f` | Any | Search workspace (Slack server-side; supports modifiers like `from:@user`, `in:#channel`, `before:YYYY-MM-DD`). Typing `in:`, `from:`, `to:` or `with:` lists matching channels or people: `Tab` completes the highlighted (or first) one, `Up`/`Down` highlight, `Esc` hides the list |
 | `Ctrl+b` | Any | Toggle sidebar |
+| `Ctrl+g` | Normal | Toggle the workspace rail (with it hidden, the status bar shows the active workspace's initials) |
 | `Ctrl+]` | Any | Toggle thread panel |
 | `f` | Normal | Toggle fullscreen for the focused pane (channel list, messages or thread); while fullscreen, moving focus (`Tab`, `h`/`l`, `Enter`) shows the newly focused pane fullscreen, and closing a fullscreen thread yourself (`Esc`, `q`, `Ctrl+]`) returns to the panes |
+| `Enter` | Normal (drafts) | Open the highlighted draft's channel or thread, with the draft in the composer |
+| `d` | Normal (drafts) | Delete the highlighted draft (asks first) |
+| `:drafts` | Normal | Open the same drafts list as a dialog |
 | `Ctrl+a` | Normal | Toggle the Activity view (mentions, thread replies, reactions, DMs) |
 | `:activity` | Normal | Open the Activity view |
 | `u` | Normal (activity) | Toggle the Activity view's unread-only filter |
 | `U` | Normal (activity) | Toggle the selected Activity item read/unread |
-| `Ctrl+t` / `Ctrl+p` | Any | Fuzzy channel finder |
-| `:ws` | Normal | Workspace picker |
+| `Ctrl+t` / `Ctrl+p` | Normal | Fuzzy channel finder |
+| `P` | Normal | Open a pasted Slack message link: a one-line dialog. Paste with the terminal or `Ctrl+V`; Enter opens an archive permalink (including `?thread_ts=` and an Enterprise Grid alias), Esc cancels |
+| `:ws` | Normal | Workspace picker (`[general] workspace_picker_vim_keys = true` opens it with `j`/`k` to move and `/` to filter) |
 | `Ctrl+w s` / `:sp` | Normal | Split the focused window into two, one above the other |
 | `Ctrl+w v` / `:vsp` | Normal | Split the focused window into two, side by side |
 | `Ctrl+w h/j/k/l` | Normal | Focus the window in that direction |
@@ -57,7 +67,7 @@
 | `Ctrl+w q` / `:q` | Normal | Close the focused window (not the last one) |
 | `Ctrl+w o` / `:only` (`:on`) | Normal | Close every other window |
 | `1`–`9` | Normal | Jump to workspace N |
-| `r` | Normal (message) | Open reaction picker |
+| `r` | Normal (message) | Open reaction picker (`↑`/`↓` or `Ctrl+n`/`Ctrl+p` to move) |
 | `R` | Normal (message) | Quick-toggle existing reactions |
 | `E` | Normal (message) | Edit your own message |
 | `D` | Normal (message) | Delete your own message (with confirmation) |
@@ -68,7 +78,10 @@
 | `Y` / `C` | Normal (message) | Copy message permalink |
 | `H` / `:huddle` | Normal | Copy the huddle link of the conversation on screen (channels, DMs, group DMs; the focused thread pane, or the highlighted Threads/Activity row, names the channel) |
 | `F` | Normal (message / thread) | Forward selected message using the channel finder; Enter sends, Esc cancels |
+| `>` | Normal (message / thread) | Quote the selected message into the focused composer, above any draft, and start typing |
 | `O` / `v` | Normal (message) | Open full-screen image preview. An image Slack made no thumbnail for (SVG) is downloaded and opened in the system viewer instead |
+| `I` | Normal (message) | Load images on the selected message that `image_loading` held back: shows the hosts it would contact, then `y` loads them, `a` trusts those hosts for the session |
+| `/` | Link / file list (`o` / `d` on a message with several) | Filter the list by label or URL; `↑`/`↓` move, Enter picks the highlighted row, Esc clears the filter (Esc or `q` with no filter closes the list) |
 | `Esc` / `q` | Preview | Close preview |
 | `Enter` | Preview | Open in system image viewer |
 | `h` / `←` | Preview | Previous image (when message has multiple) |
@@ -76,15 +89,47 @@
 | Click | Any (on image) | Open full-screen preview |
 | `Ctrl+y` | Any | Switch theme |
 | `Alt+y` / `Alt+Shift+y` | Normal | Next / previous theme (wraps; saved per workspace) |
-| `Ctrl+s` | Any | Set status (Active / Away / DND snooze / Working from home / On vacation / Clear status) |
+| `Ctrl+s` | Any | Set status (Active / Away / DND snooze / Working from home / On vacation / Set a status... / Clear status) |
+| `Tab` | Set a status | Pick the status emoji; Enter in the picker returns to the dialog, Esc returns without one |
+| `Up` / `Down`, `Ctrl+p` / `Ctrl+n` | Set a status | Choose when the status clears |
+| `Enter` / `Esc` | Set a status | Set the status / cancel without changing it |
 | `q` | Normal | Close the thread pane (does nothing when none is open) |
 | `Q` | Normal | Quit (with confirmation) |
 | `Ctrl+c` | Any | Quit (with confirmation) |
 | `K` | Normal (message) | Show the selected message author's profile |
+| `K` | Normal (sidebar) | Show the selected DM's profile, or the selected channel's info (type, members, created date, topic, purpose) |
 | `e` | Profile dialog | Copy the email shown in the dialog (or click its 📋) |
 | `c` | Profile dialog | Copy the person's huddle link while they are in a huddle Slack named a channel for (or click the 📋 on the "In a huddle" row) |
-| `K` / `Esc` / `q` | Profile dialog | Close |
+| `K` / `Esc` / `q` | Profile dialog, channel info | Close |
 
 For `:` commands and slash commands, see [[Commands]].
 
 Custom keybinding overrides are on the roadmap — see [[Tradeoffs and Non-Goals|Tradeoffs-and-Non-Goals]].
+
+## Vi editing in the composer
+
+`Esc` normally leaves the composer. With
+
+```toml
+[compose]
+vim_mode = true
+```
+
+`Esc` puts the composer in vi normal mode instead (`COMPOSE` in the status
+bar) and a second `Esc` leaves it. An empty composer still leaves on the first
+`Esc`, and `Esc` while editing a message goes to normal mode for that edit. In
+compose-normal mode:
+
+| Keys | Action |
+|---|---|
+| `h j k l` `w b e W B E` `0 ^ $` `gg G` `{ }` `%` `f t F T ; ,` | Motions, with counts |
+| `d c y` `gu gU g~` + a motion or text object | Operators: `dd`, `d3w`, `c$`, `yy`, `gUiw` |
+| `iw aw iW aW` `i" a" i' a'` `` i` a` `` `i( a( ib` `i[ a[` `i{ a{ iB` `i< a<` | Text objects |
+| `x X D C s S Y r ~ J p P` | The usual shorthands |
+| `i a I A o O` | Back to insert mode (`3ia<Esc>` repeats the insert) |
+| `u` / `Ctrl+R` / `.` | Undo / redo / repeat the last change |
+| `Enter` | Send (or save an edit), as in insert mode |
+| `Ctrl+E` | Edit the draft in `$VISUAL` / `$EDITOR` |
+| Terminal paste | Inserts before the cursor and stays in compose-normal (`u` undoes it) |
+
+Not yet: visual mode, named registers and the system clipboard (`"+y`).

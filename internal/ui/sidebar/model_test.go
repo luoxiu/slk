@@ -40,7 +40,8 @@ func TestSidebarNavigation(t *testing.T) {
 	// Expand the Channels section so j/k can reach the channel rows.
 	m.ToggleCollapse("Channels")
 
-	// Nav order: Threads → Activity → "Channels" header → C3 → C1 → C2.
+	// Nav order: Threads → Drafts → Activity → "Channels" header → C3 → C1 → C2.
+	m.MoveDown() // onto the Drafts row
 	m.MoveDown() // onto the Activity row
 	m.MoveDown() // onto the "Channels" section header
 	if name, ok := m.IsSectionHeaderSelected(); !ok || name != "Channels" {
@@ -85,6 +86,7 @@ func TestThreadsItem_MoveDownLeavesIt(t *testing.T) {
 		{ID: "C2", Name: "design", Type: "channel"},
 	})
 	m.ToggleCollapse("Channels")
+	m.MoveDown() // Drafts
 	m.MoveDown() // Activity
 	m.MoveDown() // header
 	m.MoveDown() // first channel
@@ -222,6 +224,39 @@ func TestSidebarFilter(t *testing.T) {
 	visible = m.VisibleItems()
 	if len(visible) != 3 {
 		t.Errorf("expected 3 items after clear filter, got %d", len(visible))
+	}
+}
+
+// A name filter shows matches inside a collapsed section, puts the
+// cursor on the first match, and clearing it leaves the cursor there.
+func TestSidebarFilterRevealsCollapsedAndKeepsCursor(t *testing.T) {
+	m := New([]ChannelItem{
+		{ID: "C1", Name: "general", Type: "channel", Section: "Eng"},
+		{ID: "C2", Name: "random", Type: "channel", Section: "Eng"},
+		{ID: "C3", Name: "ops", Type: "channel", Section: "Ops"},
+	})
+	m.ToggleCollapse("Eng")
+	m.SetFilter("rand")
+	if got := m.SelectedID(); got != "C2" {
+		t.Fatalf("cursor on %q, want C2 (a match in a collapsed section)", got)
+	}
+	m.SetFilter("")
+	if len(m.VisibleItems()) != 3 {
+		t.Errorf("visible = %d after clearing, want 3", len(m.VisibleItems()))
+	}
+	if got := m.SelectedID(); got != "C2" {
+		t.Errorf("cursor on %q after clearing, want C2 (not the Eng header)", got)
+	}
+	if !m.IsCollapsed("Eng") {
+		t.Error("clearing the filter expanded the section")
+	}
+	m.SetFilter("op")
+	if got := m.SelectedID(); got != "C3" {
+		t.Fatalf("cursor on %q, want C3", got)
+	}
+	m.SetFilter("")
+	if got := m.SelectedID(); got != "C3" {
+		t.Errorf("cursor on %q after clearing, want C3", got)
 	}
 }
 
@@ -511,6 +546,30 @@ func TestOrderedSections_SlackMode_HonorsLinkedListOrder(t *testing.T) {
 		if got[i] != w {
 			t.Errorf("[%d] = %q, want %q", i, got[i], w)
 		}
+	}
+}
+
+// An empty standard section keeps its header, except under a name
+// filter, where it would be a header with nothing under it.
+func TestSlackMode_FilterHidesEmptyStandardSections(t *testing.T) {
+	m := New([]ChannelItem{
+		{ID: "C1", Name: "ch1", Type: "channel", Section: "A"},
+		{ID: "C2", Name: "ch2", Type: "channel", Section: "B"},
+	})
+	m.SetSectionsProvider(&fakeProvider{
+		ready: true,
+		sections: []SectionMeta{
+			{ID: "A", Name: "Alerts", Type: "standard"},
+			{ID: "B", Name: "Books", Type: "standard"},
+		},
+	})
+	m.SetFilter("ch2")
+	if got := slackModeNavHeaders(&m); len(got) != 1 || got[0] != "B" {
+		t.Errorf("headers = %v, want [B]", got)
+	}
+	m.SetFilter("")
+	if got := slackModeNavHeaders(&m); len(got) != 2 {
+		t.Errorf("headers = %v, want both after clearing", got)
 	}
 }
 
@@ -813,5 +872,33 @@ func TestView_MutedChannelNoDot(t *testing.T) {
 	out := m.View(20, 30)
 	if strings.Count(out, "●") != 0 {
 		t.Errorf("muted channel should not show a dot. Output:\n%s", out)
+	}
+}
+
+// Without a sections provider (config-glob sections), a star changes
+// the row's flag but not its Section: there is no Starred group to
+// move it into, and the configured section must survive the star.
+func TestSetItemStarred_KeepsConfiguredSectionWithoutProvider(t *testing.T) {
+	m := New([]ChannelItem{
+		{ID: "C1", Name: "alerts", Type: "channel", Section: "Ops"},
+	})
+	if !m.SetItemStarred("C1", true) {
+		t.Fatal("SetItemStarred did not find C1")
+	}
+	starred, section, ok := m.ItemStarState("C1")
+	if !ok || !starred {
+		t.Fatalf("C1 state = starred=%v ok=%v; want starred", starred, ok)
+	}
+	if section != "Ops" {
+		t.Fatalf("C1 section = %q after starring; want the configured \"Ops\" untouched", section)
+	}
+	// ItemStarState/SetItemStarState round-trip: restoring a snapshot
+	// puts both fields back.
+	if !m.SetItemStarState("C1", false, "Ops") {
+		t.Fatal("SetItemStarState did not find C1")
+	}
+	starred, section, _ = m.ItemStarState("C1")
+	if starred || section != "Ops" {
+		t.Fatalf("C1 state after restore = starred=%v section=%q; want unstarred, Ops", starred, section)
 	}
 }

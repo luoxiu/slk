@@ -56,7 +56,7 @@ func (a *App) windowBounds() wintree.Rect {
 		frame := scratch.ComputeFullscreen(a.width, a.height, PanelMessages, a.compact)
 		return wintree.Rect{X: 0, Y: 0, W: frame.MsgWidth + frame.MsgBorder, H: frame.ContentHeight}
 	}
-	frame := scratch.Compute(a.width, a.height, a.workspaceRail.Width(), a.sidebar.Width(),
+	frame := scratch.Compute(a.width, a.height, a.railWidth(), a.sidebar.Width(),
 		a.sidebarVisible, a.threadVisible, false, a.compact)
 	return wintree.Rect{X: 0, Y: 0, W: frame.MsgWidth + frame.MsgBorder, H: frame.ContentHeight}
 }
@@ -90,6 +90,10 @@ func (a *App) splitWindow(dir wintree.Dir) tea.Cmd {
 	a.focusedWin = id
 	a.messagepane = m
 	a.focusedPanel = PanelMessages
+	// The new window is now the pane an in-flight around-fetch would
+	// write. Drop that fetch so a reply permalink started in the window
+	// being left cannot open its thread here.
+	a.cancelAroundFetch()
 	return nil
 }
 
@@ -153,16 +157,43 @@ func (a *App) focusWindow(id wintree.LeafID) tea.Cmd {
 	// outgoing model's highlights are removed; n/N against a different
 	// pane's match list would misnavigate.
 	a.clearActiveSearch()
+	// Window focus swaps the pane an in-flight around-fetch would write,
+	// including a second window on the same channel, which sends no
+	// ChannelSelectedMsg. Drop the fetch so a reply permalink started in
+	// the window being left cannot open its thread over this one.
+	a.cancelAroundFetch()
 	a.focusedWin = id
 	a.messagepane = m
 	a.focusedPanel = PanelMessages
 	if a.threadVisible {
 		a.CloseThread() // spec §7: thread follows focused window
 	}
-	if ch, ok := a.wins.Channel(id); ok && ch.ID != "" && ch.ID != a.activeChannelID {
-		return a.retargetActiveChannel(ch.ID, ch.Name, ch.Type)
+	ch, ok := a.wins.Channel(id)
+	if !ok || ch.ID == "" {
+		// A window with no conversation yet must not keep drawing the
+		// previous one's Home tab.
+		a.clearAppHome()
+		return nil
 	}
-	return nil
+	if ch.ID == a.activeChannelID {
+		return nil
+	}
+	a.clearAppHome()
+
+	// The cursor follows focus only when it was pointing at the channel
+	// being left; anywhere else, the user put it there on purpose.
+	cursorFollows := a.activeChannelID != "" && a.sidebar.SelectedID() == a.activeChannelID
+	cmd := a.retargetActiveChannel(ch.ID, ch.Name, ch.Type)
+	if cursorFollows {
+		a.sidebar.SelectByID(ch.ID)
+	}
+
+	if ch.Type != "app" {
+		return cmd
+	}
+	// The focused window's conversation may publish a Home tab of its
+	// own; load it as a channel switch would.
+	return tea.Batch(cmd, a.fetchAppHomeCmd(a.activeTeamID, ch.ID, ch.Name, true))
 }
 
 // setFocusedWindowChannel records the applied channel selection on

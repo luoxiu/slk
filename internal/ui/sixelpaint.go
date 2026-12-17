@@ -1,10 +1,12 @@
 package ui
 
 import (
+	"encoding/binary"
 	"hash/fnv"
 	"strconv"
 	"strings"
 
+	"github.com/charmbracelet/x/ansi"
 	imgpkg "github.com/gammons/slk/internal/image"
 	"github.com/gammons/slk/internal/ui/wintree"
 )
@@ -60,13 +62,19 @@ func absoluteWindowSixelPlacements(
 		if col+paint.Cols > right || row+paint.Rows > bottom {
 			continue
 		}
+		margin := paint.MarginSGR
+		if col+paint.Cols >= right || row+paint.Rows >= bottom {
+			// The margin cell would land on the pane border.
+			margin = ""
+		}
 		out = append(out, imgpkg.SixelPlacement{
-			Key:   paint.Key,
-			Row:   row + 1, // CUP is 1-based
-			Col:   col + 1,
-			Rows:  paint.Rows,
-			Cols:  paint.Cols,
-			Bytes: paint.Bytes,
+			Key:       paint.Key,
+			Row:       row + 1, // CUP is 1-based
+			Col:       col + 1,
+			Rows:      paint.Rows,
+			Cols:      paint.Cols,
+			Bytes:     paint.Bytes,
+			MarginSGR: margin,
 		})
 	}
 	return out
@@ -91,31 +99,96 @@ func (a *App) absolutePreviewSixelPlacement(p imgpkg.SixelPaint) (imgpkg.SixelPl
 	top := p.Row
 
 	return imgpkg.SixelPlacement{
-		Key:   p.Key,
-		Row:   top + 1, // CUP is 1-based
-		Col:   left + 1,
-		Rows:  p.Rows,
-		Cols:  p.Cols,
-		Bytes: p.Bytes,
+		Key:       p.Key,
+		Row:       top + 1, // CUP is 1-based
+		Col:       left + 1,
+		Rows:      p.Rows,
+		Cols:      p.Cols,
+		Bytes:     p.Bytes,
+		MarginSGR: p.MarginSGR,
 	}, true
 }
 
-// frameGuard fingerprints the rows of the frame that sit under a
-// placement, starting at 0-based screen row top.
+// stampFrameGuards sets each placement's Guard to a fingerprint of the
+// frame rows under it, starting at its 0-based screen row Row-1.
 //
-// A change here means bubbletea rewrote those lines and painted over the
-// image, so the painter must repaint even though the placement is
-// otherwise identical. Hashing a handful of lines per frame is cheap
-// next to re-emitting 60KB of sixel.
-func frameGuard(screen string, top, rows int) string {
-	if screen == "" {
-		return ""
+// A change there means bubbletea rewrote those lines and painted over
+// the image, so the painter must repaint even though the placement is
+// otherwise identical. The screen is split once and every row hashed
+// at most once, however many placements share it: a frame can carry
+// hundreds of emoji, and splitting the whole screen per placement made
+// this O(placements x screen).
+//
+// It also sets Volatile on a placement whose rows the renderer rewrites
+// on every flush. Ultraviolet's transformLine repaints any line holding
+// a cell wider than one column — an emoji, CJK — with an EraseLineRight
+// from column 0 even when the line is unchanged between frames, and the
+// erase removes the sixel pixels sitting on that line. The guard
+// fingerprints only the frame text, which is unchanged, so without this
+// the painter would never repaint the image. The renderer measures
+// cells with grapheme widths (declareGraphemeWidths), so the test here
+// mirrors that: any grapheme cluster wider than one column makes the
+// row drift.
+func stampFrameGuards(screen string, placements []imgpkg.SixelPlacement) {
+	if screen == "" || len(placements) == 0 {
+		return
 	}
 	lines := strings.Split(screen, "\n")
-	h := fnv.New64a()
-	for r := top; r < top+rows && r < len(lines); r++ {
-		h.Write([]byte(lines[r]))
-		h.Write([]byte{0})
+	rowHash := make(map[int]uint64, len(placements))
+	hashRow := func(r int) uint64 {
+		if h, ok := rowHash[r]; ok {
+			return h
+		}
+		f := fnv.New64a()
+		f.Write([]byte(lines[r]))
+		h := f.Sum64()
+		rowHash[r] = h
+		return h
 	}
-	return strconv.FormatUint(h.Sum64(), 36)
+	rowDrift := make(map[int]bool, len(placements))
+	driftRow := func(r int) bool {
+		if d, ok := rowDrift[r]; ok {
+			return d
+		}
+		d := r >= 0 && r < len(lines) && lineHasWideCell(lines[r])
+		rowDrift[r] = d
+		return d
+	}
+	for i := range placements {
+		top, rows := placements[i].Row-1, placements[i].Rows
+		f := fnv.New64a()
+		var b [8]byte
+		for r := top; r < top+rows && r < len(lines); r++ {
+			if r < 0 {
+				continue
+			}
+			if driftRow(r) {
+				placements[i].Volatile = true
+			}
+			binary.LittleEndian.PutUint64(b[:], hashRow(r))
+			f.Write(b[:])
+			f.Write([]byte{0})
+		}
+		placements[i].Guard = strconv.FormatUint(f.Sum64(), 36)
+	}
+}
+
+// lineHasWideCell reports whether the screen line holds a cell the
+// renderer records as wider than one column. It walks the line with the
+// same decoder the renderer decomposes cells with, so escape sequences
+// carry no cells and every printable cluster's width is the one the
+// renderer's drift test sees.
+func lineHasWideCell(line string) bool {
+	var state byte
+	for len(line) > 0 {
+		_, w, n, newState := ansi.GraphemeWidth.DecodeSequenceInString(line, state, nil)
+		if n <= 0 {
+			return false
+		}
+		if w > 1 {
+			return true
+		}
+		line, state = line[n:], newState
+	}
+	return false
 }

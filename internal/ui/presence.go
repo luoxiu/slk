@@ -13,6 +13,7 @@
 package ui
 
 import (
+	"strings"
 	"time"
 
 	tea "charm.land/bubbletea/v2"
@@ -30,9 +31,6 @@ import (
 type peerStatusTickMsg struct{}
 
 const peerStatusTickInterval = time.Minute
-
-// dmTopicLayout formats a DND end time in the DM header.
-const dmTopicLayout = "15:04"
 
 func peerStatusTick() tea.Cmd {
 	return tea.Tick(peerStatusTickInterval, func(time.Time) tea.Msg {
@@ -109,6 +107,16 @@ func (p *presenceController) CustomStatus(userID string) (text, emoji string) {
 		return "", ""
 	}
 	return st.Text, st.StatusGlyph(now)
+}
+
+// CustomStatusEmojiName is userID's live status emoji name without
+// colons ("" for none), unlike CustomStatus's display glyph.
+func (p *presenceController) CustomStatusEmojiName(userID string) string {
+	st, ok := p.peers[userID]
+	if !ok || !st.HasStatus(time.Now()) {
+		return ""
+	}
+	return strings.Trim(st.Emoji, ":")
 }
 
 // Set records the presence/DND status for teamID and returns the
@@ -367,7 +375,7 @@ func (p *presenceController) pushDMStatus(a *App, userID string, now time.Time) 
 		}
 		a.channelFinder.SetStatus(item.ID, item.Status)
 		for _, mp := range a.modelsForChannel(item.ID) {
-			mp.SetDMTopic(item.Status, now, dmTopicLayout)
+			mp.SetDMTopic(item.Status, now, messages.TimestampLayout())
 		}
 	}
 }
@@ -379,8 +387,8 @@ func (p *presenceController) setChannelHeader(a *App, mp *messages.Model, name, 
 	for _, item := range a.sidebar.Items() {
 		if item.ID == channelID && item.DMUserID != "" {
 			now := time.Now()
-			mp.SetChannel(name, item.Status.Summary(now, dmTopicLayout))
-			mp.SetDMTopic(item.Status, now, dmTopicLayout)
+			mp.SetChannel(name, item.Status.Summary(now, messages.TimestampLayout()))
+			mp.SetDMTopic(item.Status, now, messages.TimestampLayout())
 			return
 		}
 	}

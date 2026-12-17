@@ -838,12 +838,13 @@ func TestAgentFileAuthOnlyForSlackFiles(t *testing.T) {
 	}
 }
 
-// The comment is markdown like a send's text: it reaches Slack as mrkdwn,
-// so **bold** and [label](url) are formatting, not literal markup.
-func TestAgentSendAttachCommentIsMarkdown(t *testing.T) {
+// The comment is Slack mrkdwn like a send's text, and initial_comment
+// takes mrkdwn: it reaches Slack as typed (upstream 0.50 made the
+// composer's input mrkdwn, so there is no markdown to convert).
+func TestAgentSendAttachCommentIsMrkdwn(t *testing.T) {
 	a := writeTestFile(t, t.TempDir(), "a.txt", "alpha")
 	srv := newUploadFake(t, 0, "")
-	code, _, errOut := runUpload(t, srv, "message", "send", "C123", "**done** see [the log](https://example.com/log)", "--attach", a)
+	code, _, errOut := runUpload(t, srv, "message", "send", "C123", " *done* see <https://example.com/log|the log> ", "--attach", a)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %s", code, errOut)
 	}

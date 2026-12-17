@@ -5,7 +5,9 @@
 // unattended agent. Updating and deleting are refused like any write,
 // since the draft may be one the user wrote himself. The contract is "草稿" in
 // docs/superpowers/specs/2026-11-12-agent-cli-design.md; the requests
-// are slackclient's (internal/slack/agentcmd_drafts.go).
+// are upstream's drafts API (internal/slack/drafts.go, which the TUI's
+// draft sync uses too) plus the two calls it lacks
+// (internal/slack/agentcmd_drafts.go).
 
 package main
 
@@ -15,8 +17,6 @@ import (
 	"strings"
 
 	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/ui/messages/blockkit"
-	"github.com/slack-go/slack"
 )
 
 // agentDraft is a draft as the draft commands print it. Empty fields
@@ -42,45 +42,36 @@ type agentDraftResult struct {
 	Draft *agentDraft `json:"draft,omitempty"`
 }
 
-// encodeAgentDraft converts a draft for output. Its text is its
-// rich_text blocks as the markdown a person would type
-// (blockkit.RichTextToMarkdown, which seeds the composer when a sent
-// message is edited), blocks joined by a blank line.
+// encodeAgentDraft converts a draft for output. Its text is what the
+// TUI restores into a composer from it (coreDraft, messages.EditSource):
+// the mrkdwn a person would type, mentions in wire form.
 func encodeAgentDraft(d slackclient.Draft) agentDraft {
-	var parts []string
-	for _, b := range d.Blocks.BlockSet {
-		if rt, ok := b.(*slack.RichTextBlock); ok {
-			if md := strings.TrimSpace(blockkit.RichTextToMarkdown(blockkit.RichTextBlock{Elements: rt.Elements})); md != "" {
-				parts = append(parts, md)
-			}
-		}
-	}
 	out := agentDraft{
 		ID:            d.ID,
-		Text:          strings.Join(parts, "\n\n"),
+		Text:          strings.TrimSpace(coreDraft("", d).Text),
 		LastUpdatedTS: d.LastUpdatedTS,
 		DateCreated:   d.DateCreated,
 		DateScheduled: d.DateScheduled,
 		FileIDs:       d.FileIDs,
 	}
 	for _, dest := range d.Destinations {
-		out.Destinations = append(out.Destinations, agentDraftDestination(dest))
+		out.Destinations = append(out.Destinations, agentDraftDestination{dest.ChannelID, dest.ThreadTS, dest.Broadcast})
 	}
 	return out
 }
 
-func draftResult(d *slackclient.Draft) agentDraftResult {
+func draftResult(d slackclient.Draft) agentDraftResult {
 	r := agentDraftResult{OK: true}
-	if d != nil {
-		e := encodeAgentDraft(*d)
+	if d.ID != "" {
+		e := encodeAgentDraft(d)
 		r.Draft = &e
 	}
 	return r
 }
 
 // runAgentDraftList is `slk message draft list`: drafts.list, the
-// active drafts (not sent, not deleted) unless --all, following the
-// cursor until --limit drafts are read.
+// active drafts (not sent, not deleted) unless --all, newest first, at
+// most --limit of them.
 func runAgentDraftList(ctx context.Context, env *agentEnv, args []string) error {
 	f := newAgentFlags(env, "message draft list")
 	workspace := f.workspace()
@@ -109,35 +100,21 @@ func runAgentDraftList(ctx context.Context, env *agentEnv, args []string) error 
 	return env.writeJSON(out)
 }
 
-// agentDraftPages bounds how many drafts.list pages one command reads.
-const agentDraftPages = 20
-
-// listAgentDrafts reads drafts.list, following the cursor until limit
-// drafts are read (limit 0: all of them) or Slack has no more.
+// listAgentDrafts reads drafts.list (every page; upstream's ListDrafts
+// stops at 1000 drafts) and keeps the newest limit (0: all of them).
 func listAgentDrafts(ctx context.Context, client *slackclient.Client, activeOnly bool, limit int) ([]slackclient.Draft, error) {
-	type page struct {
-		drafts []slackclient.Draft
-		next   string
-	}
-	var all []slackclient.Draft
-	cursor := ""
-	for range agentDraftPages {
-		p, err := agentRetryRateLimit(ctx, func() (page, error) {
-			want := 0
-			if limit > 0 {
-				want = limit - len(all)
-			}
-			d, next, err := client.ListDrafts(ctx, activeOnly, want, cursor)
-			return page{d, next}, err
-		})
-		if err != nil {
-			return nil, err
+	all, err := agentRetryRateLimit(ctx, func() ([]slackclient.Draft, error) {
+		var d []slackclient.Draft
+		var err error
+		if activeOnly {
+			d, err = client.ListDrafts(ctx)
+		} else {
+			d, err = client.ListAllDrafts(ctx)
 		}
-		all = append(all, p.drafts...)
-		if (limit > 0 && len(all) >= limit) || p.next == "" || p.next == cursor {
-			break
-		}
-		cursor = p.next
+		return d, slackclient.AgentRateLimited(err)
+	})
+	if err != nil {
+		return nil, err
 	}
 	if limit > 0 && len(all) > limit {
 		all = all[:limit]
@@ -148,7 +125,7 @@ func listAgentDrafts(ctx context.Context, client *slackclient.Client, activeOnly
 // findAgentDraft returns the draft id names, for update and delete: an
 // entry not yet sent or deleted. It is looked for among the active
 // drafts (is_active=true) first, so a long history of sent drafts
-// cannot push it out of the pages listAgentDrafts reads. Only when that
+// cannot push it out of the pages ListDrafts reads. Only when that
 // fails are all drafts read: to tell a draft that was sent or deleted
 // (draft_not_found saying so) from an id there is no draft for
 // (draft_not_found), and to take a live entry the active list left out.
@@ -236,11 +213,12 @@ func runAgentDraftCreate(ctx context.Context, env *agentEnv, args []string) erro
 	if err != nil {
 		return err
 	}
-	d, err := client.CreateDraft(ctx, slackclient.DraftDestination{
+	d, err := client.CreateDraft(ctx, slackclient.DraftWrite{
 		ChannelID: target.ChannelID,
 		ThreadTS:  thread,
 		Broadcast: *broadcast,
-	}, pos[1])
+		Text:      pos[1],
+	})
 	if err != nil {
 		return err
 	}
@@ -278,9 +256,9 @@ func runAgentDraftUpdate(ctx context.Context, env *agentEnv, args []string) erro
 		// drafts.update carries no schedule, so it could drop it and the
 		// message would never go out (agent-slack refuses for the same
 		// reason).
-		return fmt.Errorf("draft %s is scheduled to send at %d; updating it here could drop the schedule, so edit it in Slack", d.ID, d.DateScheduled)
+		return fmt.Errorf("draft %s is scheduled to send at %d; updating it here could drop the schedule, so edit it in Slack or cancel it with 'slk message scheduled cancel %s'", d.ID, d.DateScheduled, d.ID)
 	}
-	updated, err := client.UpdateDraft(ctx, d, pos[1])
+	updated, err := client.UpdateDraftText(ctx, d, pos[1])
 	if err != nil {
 		return err
 	}
@@ -312,10 +290,11 @@ func runAgentDraftDelete(ctx context.Context, env *agentEnv, args []string) erro
 	}
 	if d.DateScheduled > 0 {
 		// A scheduled draft is a message set to go out: deleting it
-		// cancels the send, which is the user's call, made in Slack.
-		return fmt.Errorf("draft %s is a scheduled message (sends at %d); deleting it would cancel the send, so handle it in Slack", d.ID, d.DateScheduled)
+		// cancels the send, which `message scheduled cancel` says
+		// outright.
+		return fmt.Errorf("draft %s is a scheduled message (sends at %d); cancel it with 'slk message scheduled cancel %s'", d.ID, d.DateScheduled, d.ID)
 	}
-	if err := client.DeleteDraft(ctx, d.ID, d.LastUpdatedTS); err != nil {
+	if err := client.DeleteDraft(ctx, d.ID); err != nil {
 		return err
 	}
 	return env.writeJSON(struct {

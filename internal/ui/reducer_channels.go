@@ -63,6 +63,7 @@ import (
 
 	"github.com/gammons/slk/internal/debuglog"
 	"github.com/gammons/slk/internal/ids"
+	imgpkg "github.com/gammons/slk/internal/image"
 	"github.com/gammons/slk/internal/ui/sidebar"
 )
 
@@ -73,9 +74,25 @@ var reduceChannels reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 			// Queued in a workspace the user has since left.
 			return nil, true
 		}
+		// A channel selection is a new position: an around-fetch still
+		// running for the channel left behind must not later open its
+		// old thread over this one and take focus. (The permalink jump
+		// itself dispatches its own fetch after this, with a fresh
+		// sequence.)
+		a.cancelAroundFetch()
 		refused := a.compose.Uploading() || a.threadCompose.Uploading()
 		cmd, fetchFired := reduceChannelSelected(a, m)
 		cmd = tea.Batch(cmd, a.closeOffscreenActionPrompt())
+		if a.imgProtocol == imgpkg.ProtoSixel && !a.sixelInitialClearScheduled {
+			// Sixel pixels belong to the old conversation. Clear them
+			// after the new frame has settled, or they stay as black
+			// blocks over the new one. Delay so the clear cannot land
+			// after the new images were painted.
+			a.sixelInitialClearScheduled = true
+			cmd = tea.Batch(cmd, tea.Tick(700*time.Millisecond, func(time.Time) tea.Msg {
+				return sixelInitialClearMsg{}
+			}))
+		}
 		if refused {
 			// reduceChannelSelected refused the switch, so a pending
 			// jump to this channel must not complete — not against
@@ -85,6 +102,22 @@ var reduceChannels reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 				a.pendingLinkNav = nil
 			}
 			return cmd, true
+		}
+		if m.Type == "app" {
+			// An app DM may publish a Home tab; fetch it while the
+			// messages load. Fetching is what decides the view: the
+			// reducer switches to ViewAppHome only when one arrives.
+			//
+			// A navigation to a specific message or thread keeps the
+			// messages on screen: the Home tab is fetched for t, but
+			// must not hide the message the jump is landing on.
+			landOnMessage := false
+			if nav := a.pendingLinkNav; nav != nil && string(nav.ChannelID) == m.ID {
+				landOnMessage = nav.MessageTS != "" || nav.ThreadTS != ""
+			}
+			cmd = tea.Batch(cmd, a.fetchAppHomeCmd(a.activeTeamID, m.ID, m.Name, !landOnMessage))
+		} else {
+			a.clearAppHome()
 		}
 		// Permalink completion. !fetchFired means no MessagesLoadedMsg
 		// is coming (tier-1 fresh cache), so complete authoritatively
@@ -174,7 +207,17 @@ var reduceChannels reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 		// (completePendingLinkNav selects in a.messagepane), so keep
 		// the legacy active-channel gate.
 		if m.ChannelID == a.activeChannelID {
-			return a.completePendingLinkNav(m.ChannelID, true), true
+			var cmds []tea.Cmd
+			if cmd := a.completePendingLinkNav(m.ChannelID, true); cmd != nil {
+				cmds = append(cmds, cmd)
+			}
+			if !a.sixelInitialClearScheduled {
+				a.sixelInitialClearScheduled = true
+				cmds = append(cmds, tea.Tick(700*time.Millisecond, func(time.Time) tea.Msg {
+					return sixelInitialClearMsg{}
+				}))
+			}
+			return tea.Batch(cmds...), true
 		}
 		return nil, true
 
@@ -205,10 +248,47 @@ var reduceChannels reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 	case MessagesAroundLoadedMsg:
 		debuglog.Cache("MessagesAroundLoadedMsg: channel=%s active=%s count=%d err=%v",
 			m.ChannelID, a.activeChannelID, len(m.Messages), m.Err)
+		if m.Seq != 0 && m.Seq != a.aroundSeq {
+			// A newer jump cancelled the fetch this answers; it must not
+			// swap the pane or open the old reply's thread.
+			debuglog.Cache("MessagesAroundLoadedMsg: seq=%d is not current (%d), dropping", m.Seq, a.aroundSeq)
+			return nil, true
+		}
+		linkJump := a.permalinkAroundChannel != "" &&
+			a.permalinkAroundChannel == m.ChannelID &&
+			a.permalinkAroundTS == m.TargetTS
+		if a.permalinkAroundChannel != "" && !linkJump {
+			// The jump this result answers was replaced by a newer one
+			// in the same channel. Applying it would swap the pane to
+			// the older target's window and open the older thread.
+			debuglog.Cache("MessagesAroundLoadedMsg: channel=%s target=%s is not the pending jump (%s/%s), dropping",
+				m.ChannelID, m.TargetTS, a.permalinkAroundChannel, a.permalinkAroundTS)
+			return nil, true
+		}
+		if a.permalinkAroundChannel == "" && a.pendingLinkNav != nil {
+			// The newer jump is still resolving and has not dispatched
+			// its own around-fetch yet, so it has no marker for the
+			// check above. A result for a different target belongs to
+			// the jump it replaced, which started before this one.
+			if p := a.pendingLinkNav; p.MessageTS != "" && string(p.MessageTS) != m.TargetTS {
+				debuglog.Cache("MessagesAroundLoadedMsg: channel=%s target=%s belongs to a replaced jump (pending %s), dropping",
+					m.ChannelID, m.TargetTS, p.MessageTS)
+				return nil, true
+			}
+		}
+		if linkJump {
+			a.permalinkAroundChannel = ""
+			a.permalinkAroundTS = ""
+		}
 		if m.ChannelID != a.activeChannelID {
 			return nil, true // stale: user navigated away
 		}
 		if m.Err != nil || len(m.Messages) == 0 {
+			if linkJump && m.ThreadTS != "" {
+				// Channel history never contains a thread reply; a
+				// cached row is the one place its parent is known.
+				return a.reopenLinkAsThread(m), true
+			}
 			return func() tea.Msg { return ToastMsg{Text: "Failed to load history around message"} }, true
 		}
 		// Confirm the target is actually in the fetched window BEFORE
@@ -223,6 +303,9 @@ var reduceChannels reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 			}
 		}
 		if !found {
+			if linkJump && m.ThreadTS != "" {
+				return a.reopenLinkAsThread(m), true
+			}
 			return func() tea.Msg { return ToastMsg{Text: "Message not found in loaded history"} }, true
 		}
 		a.messagepane.SetMessages(m.Messages)
@@ -277,9 +360,54 @@ var reduceChannels reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 		}, true
 
 	case ChannelJoinFailedMsg:
-		// Nothing fancy yet -- could surface a status-bar toast
-		// in future.
 		log.Printf("warning: failed to join channel %s: %v", m.Name, m.Err)
+		// A join can be refused (a private channel the user cannot enter,
+		// one deleted since the mention was written). Say so: a click
+		// that ends in silence reads as a broken link.
+		name := m.Name
+		if name == "" {
+			name = m.ID
+		}
+		text := "Could not join #" + name
+		if m.Err != nil {
+			text += ": " + m.Err.Error()
+		}
+		return toastWithClear(a, text, 4*time.Second), true
+
+	case ChannelStarSetMsg:
+		key := m.TeamID + "\x00" + m.ChannelID
+		// A reply that no longer matches the channel's latest request
+		// was superseded by a newer one; its outcome is the newer
+		// request's business. (0 means the reply carries no number.)
+		if m.Seq != 0 && m.Seq != a.starSeqs[key] {
+			return nil, true
+		}
+		// The request ran in a workspace the user has since left: the
+		// sidebar on screen is another workspace's, and its rows are
+		// not this reply's to touch. The bookkeeping still settles, and
+		// the echo has already applied the engine-side state that
+		// workspace's next activation renders.
+		if m.TeamID != "" && m.TeamID != a.activeTeamID {
+			delete(a.starSnapshots, key)
+			return nil, true
+		}
+		if m.Err != nil {
+			// Slack refused: restore the row's pre-request state, not
+			// the opposite of the request (a /star on an already
+			// starred channel that fails must not read as un-starred).
+			// Slack holds no intermediate state, and the engine-side
+			// SectionStore and cache are only written on success, so
+			// the row is all there is to undo.
+			if snap, pending := a.starSnapshots[key]; pending {
+				a.sidebar.SetItemStarState(m.ChannelID, snap.starred, snap.section)
+				delete(a.starSnapshots, key)
+			} else {
+				a.sidebar.SetItemStarred(m.ChannelID, !m.Starred)
+			}
+			a.syncHeaderStar()
+			return toastWithClear(a, "Couldn't set star: "+m.Err.Error(), 3*time.Second), true
+		}
+		delete(a.starSnapshots, key)
 		return nil, true
 
 	case channelSearchDebounceMsg:
@@ -323,6 +451,11 @@ var reduceChannels reducerFunc = func(a *App, msg tea.Msg) (tea.Cmd, bool) {
 // the reducer.
 func (a *App) retargetActiveChannel(id, name, chType string) tea.Cmd {
 	a.activeChannelID = id
+	a.sidebar.SetActiveChannelID(id)
+	// The header glyph shows the NEW channel's star; retarget is the
+	// shared path every focus change and channel switch goes through,
+	// so the sync lives here rather than at each call site.
+	a.syncHeaderStar()
 	// Sendable unless a failed send marked this channel read-only, its
 	// DM peer is deactivated or an earlier probe found it unsendable;
 	// the probe fired below overwrites the last.
@@ -403,8 +536,7 @@ func reduceChannelSelected(a *App, m ChannelSelectedMsg) (tea.Cmd, bool) {
 	a.cancelEdit()
 	// Picking a channel always exits the Threads view.
 	a.view = ViewChannels
-	a.sidebar.SetThreadsActive(false)
-	a.sidebar.SetActivityActive(false)
+	a.sidebar.ClearActiveView()
 	a.lastOpenedChannelID = ""
 	a.lastOpenedThreadTS = ""
 	// Close thread panel when switching channels. A switch made from
@@ -412,7 +544,7 @@ func reduceChannelSelected(a *App, m ChannelSelectedMsg) (tea.Cmd, bool) {
 	// /open, with stay_in_insert_after_send on) carries insert mode to
 	// the channel composer, the only one left; retargetActiveChannel
 	// below drops it again if that composer is disabled.
-	threadInsert := a.mode == ModeInsert && a.focusedPanel == PanelThread && a.threadVisible
+	threadInsert := a.mode.composing() && a.focusedPanel == PanelThread && a.threadVisible
 	a.CloseThread()
 	a.clearSelections()
 	// Search state is per-channel: drop highlights, match list, and
@@ -421,7 +553,10 @@ func reduceChannelSelected(a *App, m ChannelSelectedMsg) (tea.Cmd, bool) {
 	// Move focus to the messages pane so the user can immediately
 	// j/k through messages, react, open threads, etc. without first
 	// having to Tab/h-l out of the sidebar after picking a channel.
-	a.focusedPanel = PanelMessages
+	// [sidebar] enter_keeps_focus keeps it in the list instead.
+	if !m.KeepFocus {
+		a.focusedPanel = PanelMessages
+	}
 	// Update local finder ordering immediately so the next Ctrl+T
 	// sees this channel at the top of the recents.
 	now := time.Now().Unix()
@@ -442,9 +577,6 @@ func reduceChannelSelected(a *App, m ChannelSelectedMsg) (tea.Cmd, bool) {
 			ChannelID: ids.ChannelID(m.ID),
 		})
 	}
-	// Tell the sidebar which channel is active so the staleness
-	// filter never hides it out from under the user.
-	a.sidebar.SetActiveChannelID(m.ID)
 	a.presence.setChannelHeader(a, a.messagepane, m.Name, m.ID)
 	a.messagepane.SetChannelType(m.Type)
 

@@ -122,18 +122,3 @@ func TestAgentPostRateLimit(t *testing.T) {
 		t.Errorf("err = %v, want a *slack.RateLimitedError of 3s", err)
 	}
 }
-
-func TestPadDraftTS(t *testing.T) {
-	for in, want := range map[string]string{
-		"1700000000.123":       "1700000000.1230000",
-		"1700000000.1234560":   "1700000000.1234560",
-		"1700000000.000001":    "1700000000.0000010",
-		"1700000000.123456789": "1700000000.123456789",
-		"1700000000":           "1700000000",
-		"":                     "",
-	} {
-		if got := padDraftTS(in); got != want {
-			t.Errorf("padDraftTS(%q) = %q, want %q", in, got, want)
-		}
-	}
-}
