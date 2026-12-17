@@ -1,7 +1,7 @@
 # 每周同步上游
 
 luoxiu/slk 是 gammons/slk 的 fork，多出来的只有 agent 用的 JSON 命令（`slk message …`、`slk unreads`、`slk listen` 这些）和它们的文档。
-上游每周都在动，这一页是每周那一轮照着跑的步骤：怎么合、哪几块常冲突、怎么验、哪些事不做。
+上游每周都在动，这一页是每周那一轮照着跑的步骤：怎么合、哪几块常冲突、怎么验、哪些直接做、怎么发版。
 
 第一次照这套合是 2026-12-17，把 fork 从 0.34 合到上游 0.64（`f03e6f36`），一次合进 329 个提交。
 
@@ -24,14 +24,19 @@ git switch -c sync/upstream-$(date +%Y-%m-%d) origin/main
 git merge --no-ff upstream/main
 ```
 
-有冲突就照下一节解。解完、改完编译错，按「怎么验」全跑一遍，过了再提交：
+有冲突就照下一节解。解完、改完编译错，按「怎么验」的测试全跑一遍，过了再提交、推分支：
 
 ```sh
-git commit   # merge 提交，说明里写上游合到哪个版本、解了哪些冲突、改了哪些上游测试
+git commit   # merge 提交，说明里写上游合到哪个版本、解了哪些冲突、改了哪些上游测试、agent 命令的行为有没有变
 git push -u origin HEAD
 ```
 
-然后开 PR 到 `luoxiu/slk` 的 main，PR 里写清楚 agent 命令的行为有没有变。
+再跑「怎么验」最后那段真 Slack 冒烟。测试和冒烟都过了，就把这个分支快进进 main，接着照「发版」发版（见「哪些直接做」）：
+
+```sh
+git push origin HEAD:main   # 只能快进；被拒说明 main 这期间动过，先 merge origin/main、再验一遍
+```
+
 解不动（比如上游把某块整个重写了，不确定 fork 的行为怎么保住）就 `git merge --abort`，在报告里写卡在哪个文件、为什么，不硬合。
 
 最后核一遍 fork 相对上游多出来的东西，应该只有下面这些：
@@ -43,7 +48,7 @@ git diff --stat upstream/main HEAD
 | 文件 | 是什么 |
 | --- | --- |
 | `cmd/slk/agentcmd*.go`、`internal/slack/agentcmd*.go` | agent 命令，全是 fork 自己的文件，上游不碰 |
-| `scripts/agent-release.sh` | 打 agent 版本的包，见「发版」 |
+| `scripts/agent-release.sh`、`scripts/agent-smoke.sh` | 打 agent 版本的包、拿真 Slack 比新旧两版，见「发版」「怎么验」 |
 | `cmd/slk/main.go` | 3 处插入，见下面第 1 条 |
 | `internal/slack/drafts.go` | `listDrafts` 多一个 `activeOnly` 参数，见第 3 条 |
 | `internal/slack/mrkdwn/cjk_url.go`、`cjk_url_test.go`，`parser.go` 里 3 行 | 中文旁边的 URL，见第 4 条 |
@@ -117,27 +122,23 @@ golangci-lint run                # 装了就跑，v2.14.0
 写操作（发消息、定时发、建草稿、改草稿、删草稿、Later）只在测试里对假 Slack 验，**不对真 Slack 发**：
 `go test ./cmd/slk -run 'Agent|Draft|Schedul|Later|Listen|Unreads'`。
 
-对真 Slack 只跑只读命令，开安全模式，用这一轮刚编出来的二进制，不用机器上装的那个。
-home0 没登录 Slack，这一段在 as0 上跑：home0 推完分支，as0 拉这个分支编出二进制再跑。
+对真 Slack 只跑只读命令，拿这一轮刚编出来的二进制和机器上装的那个比，`scripts/agent-smoke.sh` 一条命令跑完。要在升级之前跑：旧版默认是 PATH 上的 `slk`。
 
 ```sh
 go build -o /tmp/slk-sync ./cmd/slk
-export SLK_SAFE_MODE=1           # 写命令一律拒绝
-S=/tmp/slk-sync
-$S auth test
-$S unreads --max-messages 3
-$S message list '#<一个频道>' --limit 5
-$S message list '<一条有回复的消息的 permalink>'      # 读整个 thread
-$S message draft list
-$S message scheduled list
-$S later list --limit 5
-$S listen > /tmp/slk-listen.jsonl & P=$!; sleep 30; kill $P; wc -l /tmp/slk-listen.jsonl
+scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版二进制
 ```
 
-每条都要输出 JSON、退出码 0；`listen` 30 秒里有人说话就该收到几行。
-读同一个频道、同一个 thread，再拿机器上装的那个版本跑一遍，两边消息的 ts 应该一模一样。
-`channel mark` 会改已读状态，不放进冒烟。
-在没登录 Slack 的机器上（`auth test` 报 `no Slack workspace is signed in`）跳过这一段，报告里写明「真 Slack 没验」，不要自己去 `--add-workspace`。
+它强制 `SLK_SAFE_MODE=1`，两版各跑一遍 Ivy（quentin-hq 里读 Slack 的程序）用的只读命令：
+`auth test`、`channel list --limit 999 [--cursor]`、`message list <频道> --max-body-chars -1 --resolve-users`、同一句加 `--thread-ts`、`message list <频道> --include-reactions --resolve-users --max-body-chars 400`、`message get <频道> --ts`、`user get`，
+再加 `unreads`、`message draft list`、`message scheduled list`、`later list`。频道、ts、用户 id 从这台 `channel list`、`message list` 的结果里现取。
+每条的两份输出 `jq -S` 后比，报「一样」「只字段一样」（值变了，多半是两次之间来了新消息、计数动了）「字段不同」（列出只有一边有的字段路径）；
+`listen` 两版同时跑 25 秒，按事件类型比键。输出都留在它最后打印的目录里。
+
+退出码 0 是全部一样或只字段一样，算过。1 是有字段不同、一边失败或不出 JSON：只在新版多出字段、旧版的字段一个没少，是上游加了东西，agent 照样能读，也算过；
+旧版有、新版没有的字段，或者一边失败，不算过，查清楚再往下。
+3 是这台没登录 Slack：home0 就是这样，这一段在 as0 上跑（home0 推完分支，as0 拉这个分支编出二进制再跑），不要为了冒烟去 `--add-workspace`。
+`channel mark` 会改已读状态，`draft create` 在安全模式下也放行，都不在冒烟里。
 
 每一轮的结果记一行在这里：
 
@@ -145,23 +146,25 @@ $S listen > /tmp/slk-listen.jsonl & P=$!; sleep 30; kill $P; wc -l /tmp/slk-list
 | --- | --- | --- | --- |
 | 2026-12-17 | `t3/upstream-sync-agent-scheduled-send` 022f5c3f | as0，`SLK_SAFE_MODE=1` | `auth test`、`unreads`、`message list` 频道、`message list --thread-ts`（45 条）、`draft list`、`scheduled list`、`later list` 都退出码 0、出 JSON；频道和 thread 的 ts 跟装着的 agent.5 一模一样；`listen` 30 秒收到 6 行 |
 
-## 不做的事
+## 哪些直接做
 
-- 不推 main，不打 tag，不发 release，不升级机器上用 mise 装的 slk。这几件都要等 Quentin 点头。
+- 合完、「怎么验」的测试全过、冒烟过，就直接推 main、打 tag、发版、两台升级，不再等 Quentin 点头（他 2026-12-17 给的长期授权）。
+  冒烟没跑成（as0 不在线、真 Slack 没验）不算过：停在推完分支，报告里写明卡在哪。
 - 不对真 Slack 做任何别人看得见的写。
-- 不改 quentin-hq 仓库；`skills/slk/SKILL.md` 在这个仓库里改，quentin-hq 那边的主 thread 用 `bun hq/scripts/skills.mjs update slk` 更新。
+- `skills/slk/SKILL.md` 在这个仓库里改；发完版在 quentin-hq 跑 `bun hq/scripts/skills.mjs update slk` 把它更新过去。
 
 ## 发版
 
 照 `scripts/agent-release.sh <tag>` 打包，以前 agent.3 到 .5 就是这么在本机手动打、手动传的（quentin-hq 的 `shared/features/slack.md`「改了 slk、发新版」记着原来的做法）。
 不能直接跑 `goreleaser release`：仓库里的 `.goreleaser.yaml` 是上游的，会发到 `gammons/slk` 和 gammons 的 Homebrew tap。
 
-1. 等改动合进 main，切到 main 上（工作区要干净，脚本拿 HEAD 的提交打包）。
+1. 改动推进 main 之后，切到 main 上 `git merge --ff-only origin/main`（工作区要干净，脚本拿 HEAD 的提交打包）。
 2. 跑 `scripts/agent-release.sh v<上游版本>-agent.<N>`，比如这一轮合到上游 0.64，第一版是 `v0.64.0-agent.1`。
    脚本照 `.goreleaser.yaml` 的 ldflags、build tags 和 `-trimpath`，给 darwin（cgo 开，要在 Mac 上跑）、linux（cgo 关）的 arm64、x86_64 各 `go build` 一份，
    每份和 `README.md`、`LICENSE` 一起打成 `slk_<版本>_<os>_<arm64|x86_64>.tar.gz`，加 `checksums.txt`，放在 `dist/<tag>/`。
    `.goreleaser.yaml` 里这些参数要是被上游改了，脚本会停下来，先把脚本对齐再打。
 3. 核一下：四个包的名字和上一版一样，本机那个包里的 `slk --version` 打出新版本号和这次的完整 commit。
 4. 脚本最后打印 `git tag`、`git push origin <tag>`、`gh release create <tag> --verify-tag …` 三条命令，它自己一条都不跑。
-   这三条和两台机器升级（mise 装的 `github:luoxiu/slk`，从 luoxiu/slk 的 GitHub release 拿包）都要等 Quentin 点头。
-   release 正文照以前，一句话说这一版改了什么。
+   测试和冒烟都过了就照着跑（见「哪些直接做」）。release 正文照以前，一句话说这一版改了什么。
+5. 两台升级：mise 装的 `github:luoxiu/slk`，从 luoxiu/slk 的 GitHub release 拿包，`GITHUB_TOKEN="$(gh auth token)" mise install github:luoxiu/slk@<版本>`，旧版留着。
+   不带 token 时 mise 匿名调 GitHub API，常被限流报 403。升完 Ivy 的 `slk listen` 要换成新版，怎么换、怎么核在 quentin-hq 的 `hq/tasks/ivy-tasks/t3-sync.md`「每周怎么跑」。
