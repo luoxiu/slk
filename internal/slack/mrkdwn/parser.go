@@ -153,7 +153,7 @@ func link(state *mdState, buf buffer) (slack.RichTextSectionElement, mdErr) {
 		return t.Kind != kindNewline && t.Lexeme != lexeme("]")
 	})
 	text := parsec.Cast(parsec.Between(punct('['), parsec.Some(0, "link text", try(textPart)), punct(']')), toStrings)
-	url := parsec.Between(punct('('), urlPartHandleMatchingBkts("", "", ")", false), punct(')'))
+	url := parsec.Between(punct('('), urlPartHandleMatchingBkts("", "", ")"), punct(')'))
 	parser := parsec.And(text, url, func(text string, url string) slack.RichTextSectionElement {
 		return slack.NewRichTextSectionLinkElement(url, text, copy(state.style))
 	})
@@ -162,15 +162,10 @@ func link(state *mdState, buf buffer) (slack.RichTextSectionElement, mdErr) {
 
 // Parse a token that's neither in never nor sometimes,
 // or a token which is in sometimes followed by a (discarded) token which is in neither.
-// In a bare URL, a solo word (isSoloWord) is in never.
-func nonTrailedToken(never string, sometimes string, bare bool) parserString {
-	noneOf := tokenNoneOf
-	if bare {
-		noneOf = tokenNoneOfBare
-	}
-	following := lookAhead(noneOf(sometimes + never))
-	followed := parsec.SkipAfter(following, noneOf(never))
-	return parsec.Or("expected a url token", try(followed), try(noneOf(sometimes+never)))
+func nonTrailedToken(never string, sometimes string) parserString {
+	following := lookAhead(tokenNoneOf(sometimes + never))
+	followed := parsec.SkipAfter(following, tokenNoneOf(never))
+	return parsec.Or("expected a url token", try(followed), try(tokenNoneOf(sometimes+never)))
 }
 
 // Parse a url part, handling matching brackets:
@@ -182,9 +177,9 @@ func nonTrailedToken(never string, sometimes string, bare bool) parserString {
 // And at the same time URLs can be surrounded by brakets, e.g. "(see https://example.com)"
 //
 // We must parse the first as a URL with a bracket at the end, and the second without the bracket.
-func urlPartHandleMatchingBkts(never string, sometimes string, brackets string, bare bool) parserString {
+func urlPartHandleMatchingBkts(never string, sometimes string, brackets string) parserString {
 	return func(state *mdState, buf buffer) (string, mdErr) {
-		maybeEmptyUP := parsec.Optional(urlPartHandleMatchingBkts(never, sometimes, brackets, bare), "")
+		maybeEmptyUP := parsec.Optional(urlPartHandleMatchingBkts(never, sometimes, brackets), "")
 		withParens := castConcatStrings(parsec.Sequence(0, punctS('('), maybeEmptyUP, punctS(')')))
 		withSqBrkt := castConcatStrings(parsec.Sequence(0, punctS('['), maybeEmptyUP, punctS(']')))
 		withCurly := castConcatStrings(parsec.Sequence(0, punctS('{'), maybeEmptyUP, punctS('}')))
@@ -194,7 +189,7 @@ func urlPartHandleMatchingBkts(never string, sometimes string, brackets string, 
 					try(withParens),
 					try(withSqBrkt),
 					try(withCurly),
-					try(nonTrailedToken(never+"`<>"+brackets, sometimes, bare)),
+					try(nonTrailedToken(never+"`<>"+brackets, sometimes)),
 				),
 			),
 		)(state, buf)
@@ -202,7 +197,7 @@ func urlPartHandleMatchingBkts(never string, sometimes string, brackets string, 
 }
 
 // Parse a URL host part (intended to be separated by periods)
-var urlHostPart = castConcatStrings(parsec.Some(0, "expected url host part", parsec.Choice("expected url host part", try(urlWord()), try(punctS('-')))))
+var urlHostPart = castConcatStrings(parsec.Some(0, "expected url host part", parsec.Choice("expected url host part", try(anyWord()), try(punctS('-')))))
 
 // Parse a URL host part (without the port)
 //
@@ -215,7 +210,7 @@ var urlHost = castConcatStrings(
 )
 
 // Parse a URL username (e.g. in email or for HTTP authentication)
-var urlUsername = castConcatStrings(parsec.Some(0, "expected user name", try(tokenNoneOfBare("@:[]()<>:;,\"\\´"))))
+var urlUsername = castConcatStrings(parsec.Some(0, "expected user name", try(tokenNoneOf("@:[]()<>:;,\"\\´"))))
 
 // Parse a "bare"/"autlinked" URL
 // The rules are a bit complicated, but basically:
@@ -232,7 +227,7 @@ var urlUsername = castConcatStrings(parsec.Some(0, "expected user name", try(tok
 func bareLinkURL(state *mdState, buf buffer) (slack.RichTextSectionElement, mdErr) {
 	var null *slack.RichTextSectionLinkElement
 	url := ""
-	protocol, protoErr := try(parsec.Sequence(0, urlWord(), tokenS("://")))(state, buf)
+	protocol, protoErr := try(parsec.Sequence(0, anyWord(), tokenS("://")))(state, buf)
 	if protoErr == nil {
 		url += protocol[0] + protocol[1]
 	}
@@ -253,7 +248,7 @@ func bareLinkURL(state *mdState, buf buffer) (slack.RichTextSectionElement, mdEr
 	slash, slashErr := try(tokenS("/"))(state, buf)
 	if slashErr == nil {
 		// FIXME: verify
-		path, err := parsec.SepBy(0, try(urlPartHandleMatchingBkts("#?", ",.?!:;*~_", ")]}", true)), try(punct('/')))(state, buf)
+		path, err := parsec.SepBy(0, try(urlPartHandleMatchingBkts("#?", ",.?!:;*~_", ")]}")), try(punct('/')))(state, buf)
 		if err == nil {
 			url += slash + strings.Join(path, "/")
 		}
@@ -268,7 +263,7 @@ func bareLinkURL(state *mdState, buf buffer) (slack.RichTextSectionElement, mdEr
 		parsec.Skip(
 			punct('?'),
 			parsec.SepBy1(0, "expected query",
-				try(urlPartHandleMatchingBkts("#&", ",.?!:;*~_", ")]}", true)),
+				try(urlPartHandleMatchingBkts("#&", ",.?!:;*~_", ")]}")),
 				punct('&'),
 			),
 		),
@@ -280,7 +275,7 @@ func bareLinkURL(state *mdState, buf buffer) (slack.RichTextSectionElement, mdEr
 	anchor, hashErr := try(
 		parsec.Skip(
 			punct('#'),
-			urlPartHandleMatchingBkts("", ",.?!:;*~_", ")]}", true),
+			urlPartHandleMatchingBkts("", ",.?!:;*~_", ")]}"),
 		),
 	)(state, buf)
 	if hashErr == nil {
@@ -318,7 +313,8 @@ func TypesAsBareUrl(url string) bool {
 	state := &mdState{}
 	_, err := bareLinkURL(state, buf)
 	// Check that we have parsed something, and that we have parsed until the end of string
-	return err == nil && buf.IsEOF()
+	// Fork: a solo rune ends a typed URL (cjk_url.go).
+	return err == nil && buf.IsEOF() && !hasSoloRune(url)
 }
 
 // Parse a "bare"/"autolinked" URL
@@ -468,9 +464,9 @@ func sectionElement() parserInline {
 		"expected inline mrkdwn",
 		try(styled()),
 		castSingleton(try(angledToken)),
-		castSingleton(try(bareLinkEmail)),
+		cutAtSoloRunes(castSingleton(try(bareLinkEmail))), // fork: cjk_url.go
 		castSingleton(try(bareLinkPhone)),
-		castSingleton(try(bareLinkURL)),
+		cutAtSoloRunes(castSingleton(try(bareLinkURL))), // fork: cjk_url.go
 		castSingleton(try(link)),
 		castSingleton(try(emoji)),
 		castSingleton(try(castText(nonNewline))),

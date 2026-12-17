@@ -43,9 +43,10 @@ git diff --stat upstream/main HEAD
 | 文件 | 是什么 |
 | --- | --- |
 | `cmd/slk/agentcmd*.go`、`internal/slack/agentcmd*.go` | agent 命令，全是 fork 自己的文件，上游不碰 |
+| `scripts/agent-release.sh` | 打 agent 版本的包，见「发版」 |
 | `cmd/slk/main.go` | 3 处插入，见下面第 1 条 |
 | `internal/slack/drafts.go` | `listDrafts` 多一个 `activeOnly` 参数，见第 3 条 |
-| `internal/slack/mrkdwn/lexer.go`、`parser.go`、`cjk_url_test.go` | 中文旁边的 URL，见第 4 条 |
+| `internal/slack/mrkdwn/cjk_url.go`、`cjk_url_test.go`，`parser.go` 里 3 行 | 中文旁边的 URL，见第 4 条 |
 | `internal/slack/mrkdwn/convert_test.go`、`internal/ui/messages/blockkit/richtext_mrkdwn_user_test.go` | 改了上游 3 个测试用例的期望，见第 4 条 |
 | `skills/slk/SKILL.md`、`docs/agent-cli/`、`docs/superpowers/specs/2026-11-12-agent-cli-design.md` | 文档 |
 
@@ -76,19 +77,25 @@ git diff --stat upstream/main HEAD
 
 4. mrkdwn（`internal/slack/mrkdwn/`）。上游 0.50 把发消息的输入换成 Slack mrkdwn，用 parser combinator 重写了一遍。
    fork 要守住的行为：**打出来的 URL 碰到中文、日文、韩文字符或者全角标点就结束**，「能看到：https://x.com/a，谢谢」只把 `https://x.com/a` 变成链接。
-   上游自己的 49c011f7 本来就是这样，后来重写时退回去了，所以 fork 在 `lexer.go` 里把这些字符各自切成一个词（`isSoloRune`），
-   `parser.go` 的裸 URL 不吃这种词（`urlWord`、`tokenNoneOfBare`、`bare` 参数），并改了上游 3 个测试用例的期望（用例旁边有 `Fork:` 注释）：
+   上游自己的 49c011f7 本来就是这样，后来重写时退回去了。fork 的做法全在 `cjk_url.go`：上游的裸链接解析器照常解析，
+   解出来的链接里有中日韩字符、全角标点（`isSoloRune`），就在那里切开，前后变回普通文字（`cutAtSoloRunes`）。
+   上游文件只动了 `parser.go` 的 3 行，都标了 `fork: cjk_url.go`：`sectionElement` 里两处给 `bareLinkEmail`、`bareLinkURL` 套上 `cutAtSoloRunes`，`TypesAsBareUrl` 多一个 `!hasSoloRune(url)`。
+   lexer 一个字没改，所以粗体、斜体这些规则和上游完全一样。别把这件事挪回 lexer 里做：2026-12-17 试过，一改分词，`*粗体*：说明` 这类上游会加粗的就不加粗了。
+   另外改了上游 3 个测试用例的期望（用例旁边有 `Fork:` 注释）：
    - `convert_test.go` 里 "followed by CJK text"、"followed by full-width paren"；
    - `richtext_mrkdwn_user_test.go` 里 `ftp://x.example/日本.txt`。
 
-   上游再改这两个文件，先看冲突里它想做什么，再把上面的行为补回去，不要整块挑一边。
-   验：`go test ./internal/slack/mrkdwn/ ./internal/ui/messages/... ./internal/ui/compose/`，`TestConvert_URLNextToCJK` 必须过。
+   上游改了 `parser.go` 的 `sectionElement` 或者裸链接解析器的名字，照新名字把那 3 行补回去。
+   验：`go test ./internal/slack/mrkdwn/ ./internal/ui/messages/... ./internal/ui/compose/`，`TestConvert_URLNextToCJK` 和 `TestConvert_SoloRunesKeepUpstreamBold` 必须过。
 
 5. 带附件发消息。`cmd/slk/agentcmd_files.go` 的 `agentUploadMayHavePosted` 判断「上传失败时消息可能已经发出去」，靠的是上游 `internal/slack/upload.go` 报错里的 `completing upload: ` 前缀。
    上游改了这句报错，`TestAgentSendAttachCompleteFailureMayHavePosted` 会挂，跟着改前缀。
 
-6. 发消息的正文格式。agent 命令的正文、草稿正文、附件说明，都原样当上游 composer 的输入发，现在是 Slack mrkdwn（`*粗*`，`**` 不是粗体）。
-   上游要是再换输入格式，`skills/slk/SKILL.md` 的「正文格式」一节和设计文档要一起改，这个改动 agent 看得见，PR 里要写出来。
+6. 发消息的正文格式。上游 composer 的输入从 0.50 起是 Slack mrkdwn（`*粗*`，`**` 不是粗体）。
+   agent 都按 markdown 写 `**粗**`，所以 fork 在 agentcmd 层（`cmd/slk/agentcmd_text.go` 的 `agentBody`）把正文、草稿正文、附件说明里的 `**x**` 换成 `*x*` 再交给上游，
+   代码里的不换，紧贴中文的那一边补一个空格，上游文件不动。
+   `TestAgentBodyBoldsInMrkdwn` 拿上游的 `mrkdwn.Convert` 核转出来的确实是粗体：上游改了粗体的边界规则或者又换了输入格式，它会挂。
+   挂了就改 `agentBody`，`skills/slk/SKILL.md` 的「正文格式」一节和设计文档一起改；agent 看得见的变化 PR 里要写出来。
 
 7. `AGENTS.md`、`README.md`、CI、`.goreleaser.yaml`、`Makefile`：fork 不改，冲突一律取上游的。
 
@@ -110,7 +117,8 @@ golangci-lint run                # 装了就跑，v2.14.0
 写操作（发消息、定时发、建草稿、改草稿、删草稿、Later）只在测试里对假 Slack 验，**不对真 Slack 发**：
 `go test ./cmd/slk -run 'Agent|Draft|Schedul|Later|Listen|Unreads'`。
 
-对真 Slack 只跑只读命令，开安全模式，用这一轮刚编出来的二进制，不用机器上装的那个：
+对真 Slack 只跑只读命令，开安全模式，用这一轮刚编出来的二进制，不用机器上装的那个。
+home0 没登录 Slack，这一段在 as0 上跑：home0 推完分支，as0 拉这个分支编出二进制再跑。
 
 ```sh
 go build -o /tmp/slk-sync ./cmd/slk
@@ -127,22 +135,33 @@ $S listen > /tmp/slk-listen.jsonl & P=$!; sleep 30; kill $P; wc -l /tmp/slk-list
 ```
 
 每条都要输出 JSON、退出码 0；`listen` 30 秒里有人说话就该收到几行。
+读同一个频道、同一个 thread，再拿机器上装的那个版本跑一遍，两边消息的 ts 应该一模一样。
 `channel mark` 会改已读状态，不放进冒烟。
-机器上没登录 Slack（`auth test` 报 `no Slack workspace is signed in`）就跳过这一段，报告里写明「真 Slack 没验」，不要自己去 `--add-workspace`。
+在没登录 Slack 的机器上（`auth test` 报 `no Slack workspace is signed in`）跳过这一段，报告里写明「真 Slack 没验」，不要自己去 `--add-workspace`。
+
+每一轮的结果记一行在这里：
+
+| 日期 | 分支和提交 | 在哪跑 | 结果 |
+| --- | --- | --- | --- |
+| 2026-12-17 | `t3/upstream-sync-agent-scheduled-send` 022f5c3f | as0，`SLK_SAFE_MODE=1` | `auth test`、`unreads`、`message list` 频道、`message list --thread-ts`（45 条）、`draft list`、`scheduled list`、`later list` 都退出码 0、出 JSON；频道和 thread 的 ts 跟装着的 agent.5 一模一样；`listen` 30 秒收到 6 行 |
 
 ## 不做的事
 
 - 不推 main，不打 tag，不发 release，不升级机器上用 mise 装的 slk。这几件都要等 Quentin 点头。
 - 不对真 Slack 做任何别人看得见的写。
-- 不改 quentin-hq 仓库；`skills/slk/SKILL.md` 在这个仓库里改，HQ 那份由 Quentin 自己更新。
+- 不改 quentin-hq 仓库；`skills/slk/SKILL.md` 在这个仓库里改，quentin-hq 那边的主 thread 用 `bun hq/scripts/skills.mjs update slk` 更新。
 
 ## 发版
 
-仓库里没有写下来的发版流程，下面是现在查到的情况。真要发，先跟 Quentin 对一下步骤。
+照 `scripts/agent-release.sh <tag>` 打包，以前 agent.3 到 .5 就是这么在本机手动打、手动传的（quentin-hq 的 `shared/features/slack.md`「改了 slk、发新版」记着原来的做法）。
+不能直接跑 `goreleaser release`：仓库里的 `.goreleaser.yaml` 是上游的，会发到 `gammons/slk` 和 gammons 的 Homebrew tap。
 
-- fork 发过的版本是 `v0.34.0-agent.2` 到 `.5`，都是 luoxiu 在 GitHub 上手动发的，release 挂在 main 上，正文一句话说这一版改了什么。
-- 资产是 `slk_<版本>_darwin_arm64.tar.gz`、`darwin_x86_64`、`linux_arm64`、`linux_x86_64` 四个包加 `checksums.txt`，是 goreleaser 的打包命名。
-- 仓库里的 `.goreleaser.yaml` 是上游的：release 发到 `gammons/slk`，Homebrew cask 推到 `gammons/homebrew-tap`。
-  `.github/workflows/release.yml` 在推 `v*` tag 时跑，luoxiu/slk 上从来没跑过 Actions。所以在 fork 上不能直接 `goreleaser release`，会往上游的仓库发。
-- 版本号的样子是 `v<上游版本>-agent.<N>`，这一轮合到上游 0.64，下一个版本照这个规则会是 `v0.64.0-agent.1`。
-- 两台机器用 mise 装 slk，从 luoxiu/slk 的 GitHub release 拿包。发版之后升级也要等 Quentin 点头。
+1. 等改动合进 main，切到 main 上（工作区要干净，脚本拿 HEAD 的提交打包）。
+2. 跑 `scripts/agent-release.sh v<上游版本>-agent.<N>`，比如这一轮合到上游 0.64，第一版是 `v0.64.0-agent.1`。
+   脚本照 `.goreleaser.yaml` 的 ldflags、build tags 和 `-trimpath`，给 darwin（cgo 开，要在 Mac 上跑）、linux（cgo 关）的 arm64、x86_64 各 `go build` 一份，
+   每份和 `README.md`、`LICENSE` 一起打成 `slk_<版本>_<os>_<arm64|x86_64>.tar.gz`，加 `checksums.txt`，放在 `dist/<tag>/`。
+   `.goreleaser.yaml` 里这些参数要是被上游改了，脚本会停下来，先把脚本对齐再打。
+3. 核一下：四个包的名字和上一版一样，本机那个包里的 `slk --version` 打出新版本号和这次的完整 commit。
+4. 脚本最后打印 `git tag`、`git push origin <tag>`、`gh release create <tag> --verify-tag …` 三条命令，它自己一条都不跑。
+   这三条和两台机器升级（mise 装的 `github:luoxiu/slk`，从 luoxiu/slk 的 GitHub release 拿包）都要等 Quentin 点头。
+   release 正文照以前，一句话说这一版改了什么。

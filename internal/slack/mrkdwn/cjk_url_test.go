@@ -10,9 +10,8 @@ import (
 
 // Fork: a bare URL right after or before text written without spaces
 // (Chinese, Japanese, Korean) or a non-ASCII punctuation mark is linked
-// by itself, the text around it left out (lexer.go, isSoloRune). Before,
-// the lexer read "见：https" as one word, and the link's URL became
-// "见：https://…", which goes nowhere.
+// by itself, the text around it left out (cjk_url.go). Upstream's parser
+// links "见：https://…" whole, a URL that goes nowhere.
 
 // sectionLinks returns the URLs of every link in blk, in order, and the
 // text of every text and link element, concatenated.
@@ -63,8 +62,11 @@ func TestConvert_URLNextToCJK(t *testing.T) {
 		{"见　https://example.com/a", "见　https://example.com/a", []string{"https://example.com/a"}},
 		{"日本語のテキストhttps://example.jp/a", "日本語のテキストhttps://example.jp/a", []string{"https://example.jp/a"}},
 		{"한국어https://example.kr", "한국어https://example.kr", []string{"https://example.kr"}},
-		{"见example.com。", "见example.com。", []string{"http://example.com"}},
-		{"邮件foo@example.com。", "邮件foo@example.com。", []string{"mailto:foo@example.com"}},
+		{"邮件foo@example.com 后面", "邮件foo@example.com 后面", []string{"mailto:foo@example.com"}},
+		{"（*https://example.com/a*）", "（*https://example.com/a*）", []string{"https://example.com/a"}},
+		// Without a scheme the runes after the domain stay in its last
+		// label, no TLD matches, and nothing is linked, as upstream.
+		{"见example.com。", "见example.com。", nil},
 		// A solo rune ends a bare URL's path, as a space does.
 		{"https://example.com/中文", "https://example.com/中文", []string{"https://example.com/"}},
 		// Not bare URLs: unchanged.
@@ -96,5 +98,46 @@ func TestTypesAsBareUrl_SoloRuneEndsIt(t *testing.T) {
 	}
 	if TypesAsBareUrl("https://example.com/中文") {
 		t.Error("a URL with Han in its path types as bare; typed, its link would stop at the Han")
+	}
+}
+
+// The cut leaves every other rule upstream's: these bold exactly when
+// upstream's parser bolds them.
+func TestConvert_SoloRunesKeepUpstreamBold(t *testing.T) {
+	cases := []struct {
+		in   string
+		bold string // "" when nothing is bold
+	}{
+		{"*粗体*：说明", "粗体"},
+		{"*粗体*，一整条", "粗体"},
+		{"*粗体*说明", "粗体"},
+		{"这次 *不推 main*，等你", "不推 main"},
+		{"a *b*：c", "b"},
+		{"这是*粗体*呢", ""},
+		{"*见：https://example.com/a*", "见：https://example.com/a"},
+	}
+	for _, tc := range cases {
+		var bold strings.Builder
+		for _, el := range Convert(tc.in).Elements {
+			s, ok := el.(*slack.RichTextSection)
+			if !ok {
+				continue
+			}
+			for _, e := range s.Elements {
+				switch e := e.(type) {
+				case *slack.RichTextSectionTextElement:
+					if e.Style != nil && e.Style.Bold {
+						bold.WriteString(e.Text)
+					}
+				case *slack.RichTextSectionLinkElement:
+					if e.Style != nil && e.Style.Bold {
+						bold.WriteString(e.Text)
+					}
+				}
+			}
+		}
+		if bold.String() != tc.bold {
+			t.Errorf("Convert(%q) bold = %q, want %q", tc.in, bold.String(), tc.bold)
+		}
 	}
 }

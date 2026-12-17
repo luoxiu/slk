@@ -165,8 +165,9 @@ type agentUploadedFile struct {
 // loses that permalink: the files are posted, and failing the command
 // would invite a retry that posts them twice.
 func uploadAgentFiles(ctx context.Context, env *agentEnv, client *slackclient.Client, channelID, threadTS, comment string, files []agentAttachment) error {
-	// The comment is Slack mrkdwn, like a send's text, and
-	// initial_comment takes mrkdwn: it goes as typed.
+	// The comment is Slack mrkdwn, like a send's text (its **bold**
+	// already made *bold* by agentBody), and initial_comment takes
+	// mrkdwn: it goes as typed.
 	comment = strings.TrimSpace(comment)
 	out := agentUploadResult{OK: true, ChannelID: channelID, ThreadTS: threadTS, Files: make([]agentUploadedFile, 0, len(files))}
 	for i, a := range files {

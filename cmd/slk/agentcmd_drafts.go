@@ -217,7 +217,7 @@ func runAgentDraftCreate(ctx context.Context, env *agentEnv, args []string) erro
 		ChannelID: target.ChannelID,
 		ThreadTS:  thread,
 		Broadcast: *broadcast,
-		Text:      pos[1],
+		Text:      agentBody(pos[1]),
 	})
 	if err != nil {
 		return err
@@ -258,7 +258,7 @@ func runAgentDraftUpdate(ctx context.Context, env *agentEnv, args []string) erro
 		// reason).
 		return fmt.Errorf("draft %s is scheduled to send at %d; updating it here could drop the schedule, so edit it in Slack or cancel it with 'slk message scheduled cancel %s'", d.ID, d.DateScheduled, d.ID)
 	}
-	updated, err := client.UpdateDraftText(ctx, d, pos[1])
+	updated, err := client.UpdateDraftText(ctx, d, agentBody(pos[1]))
 	if err != nil {
 		return err
 	}
