@@ -229,15 +229,16 @@ slk later remove "<消息链接>"
   时间必须在将来；不能和 `--attach` 一起用（Slack 只能定时发文字）。
   定时发同样对外可见，只是晚一点，和立即发一样要用户这一次明确同意。
   失败时 stderr 说「may still have been scheduled」，是请求发出去了但没确认结果：先 `slk message scheduled list` 看有没有，别直接重试，不然可能排上两条。
-- 正文按 Slack 的 mrkdwn 写，和在 slk 界面里、在 Slack 里打字一样：`*粗体*`、`_斜体_`、`~删除线~`、`` `代码` ``、```` ``` ```` 代码块、`> ` 引用、`- ` 或 `1. ` 列表、换行，链接写 `[文字](https://url)` 或 `<https://url|文字>`。
-  `**两个星号**` 不是粗体（从上游 0.50 起，之前按 markdown 写的要改），`# 标题` 原样发出去。
-  中文里的 `*粗体*`、`_斜体_` 两边要有空格或标点：`看 *这里* 吧` 行，`看*这里*吧` 不行，星号会原样发出去；`*背景：* 正文` 行，`*背景：*正文` 不行。
+- 正文按 Slack 的 mrkdwn 写，和在 slk 界面里、在 Slack 里打字一样：`*粗体*`、`_斜体_`、`~删除线~`、`` `代码` ``、```` ``` ```` 代码块、`> ` 引用、`- ` 或 `1. ` 列表、换行，链接写 `[文字](https://url)` 或 `<https://url|文字>`。`# 标题` 原样发出去。
+  粗体两种写法都认：markdown 的 `**粗体**` 发之前换成 `*粗体*`（行内代码、代码块里的不换），和 Slack MCP 一样写 `**粗体**` 就行。
+  `**粗体**` 紧贴着中文或全角标点时，那一边会自动补一个空格，不补 Slack 不认、星号会露出来：`这是**粗体**呢` 发出去是「这是 粗体 呢」，`**背景：**正文` 是「背景： 正文」，粗的是中间那段。
+  `*粗体*`、`_斜体_` 不补空格，两边要自己留空格或英文标点：`看 *这里* 吧` 行，`看*这里*吧` 不行，星号会原样发出去；`*背景：* 正文` 行，`*背景：*正文` 不行。
   链接紧挨着中文写没关系，`见：https://x，然后` 只链 `https://x`。
   @ 人写 `<@U…>`（光写名字不会通知到他），频道写 `<#C…|名字>`，`<!here>`。
 - 重复加同一个 reaction 会退出码 1、stderr 带 `already_reacted`，意思是已经有了，当成功处理。
 - `react`、`edit`、`delete` 返回 `{"ok":true}` 或 `{"ok":true,"channel_id":"…","ts":"…"}`。
 - 带 `--attach` 的 send 返回 `{"ok":true,"channel_id","files":[{"id","name","title","permalink"}]}`，没有 `ts`（文件是 Slack 异步并进消息的）。
-  附件的正文原样当 Slack mrkdwn 发，链接要写成 `<https://url|文字>`，`[文字](url)` 在附件正文里不转。
+  附件的正文和 send 一样按 Slack mrkdwn 发，`**粗体**` 也认；链接要写成 `<https://url|文字>`，`[文字](url)` 在附件正文里不转。
   发之前会先检查所有文件都在、能读、不是空的、不超过 1 GB，一个不行就一个都不传。
   传失败时 stderr 会列出已经发出去的文件；说某个文件「may already have been posted」时，它可能已经在会话里了，先 `message list` 看一眼再决定要不要重传，别直接重试。
 - `channel mark` 返回 `{"ok":true,"channel_id","ts"}`，标 thread 时多 `thread_ts`；`later` 的写类返回 `{"ok":true,"channel_id","ts"}`，`remind` 多 `date_due`。
@@ -255,7 +256,7 @@ slk message draft update <草稿 id> "改过的正文"
 slk message draft delete <草稿 id>
 ```
 
-- 正文写法和 `message send` 一样（Slack mrkdwn）。`create`、`update` 返回 `{"ok":true,"draft":{...}}`，草稿 id 在 `draft.id`；列出来的 `text` 也是 mrkdwn。
+- 正文写法和 `message send` 一样（Slack mrkdwn，`**粗体**` 也认）。`create`、`update` 返回 `{"ok":true,"draft":{...}}`，草稿 id 在 `draft.id`；列出来的 `text` 也是 mrkdwn。
 - `update` 只换正文，草稿挂在哪、带的文件不变。已经发了、删了的草稿报 `draft_not_found`。
 - 定时消息不让用 `draft update` 改（会丢掉定时），也不让用 `draft delete` 删：要取消就用 `slk message scheduled cancel <id>`，同样先问用户。
 - 告诉用户草稿建好了，顺便把正文贴给他看：他不一定马上切到 Slack 去找。

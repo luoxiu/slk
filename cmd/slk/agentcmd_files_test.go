@@ -839,12 +839,12 @@ func TestAgentFileAuthOnlyForSlackFiles(t *testing.T) {
 }
 
 // The comment is Slack mrkdwn like a send's text, and initial_comment
-// takes mrkdwn: it reaches Slack as typed (upstream 0.50 made the
-// composer's input mrkdwn, so there is no markdown to convert).
+// takes mrkdwn: it reaches Slack as typed, but for markdown's **bold**,
+// which agentBody makes *bold* as for any text.
 func TestAgentSendAttachCommentIsMrkdwn(t *testing.T) {
 	a := writeTestFile(t, t.TempDir(), "a.txt", "alpha")
 	srv := newUploadFake(t, 0, "")
-	code, _, errOut := runUpload(t, srv, "message", "send", "C123", " *done* see <https://example.com/log|the log> ", "--attach", a)
+	code, _, errOut := runUpload(t, srv, "message", "send", "C123", " **done** *see* <https://example.com/log|the log> ", "--attach", a)
 	if code != 0 {
 		t.Fatalf("exit %d, stderr %s", code, errOut)
 	}
@@ -852,7 +852,7 @@ func TestAgentSendAttachCommentIsMrkdwn(t *testing.T) {
 	if len(completes) != 1 {
 		t.Fatalf("completeUploadExternal %d times, want 1", len(completes))
 	}
-	if got, want := completes[0].form.Get("initial_comment"), "*done* see <https://example.com/log|the log>"; got != want {
+	if got, want := completes[0].form.Get("initial_comment"), "*done* *see* <https://example.com/log|the log>"; got != want {
 		t.Errorf("initial_comment %q, want %q", got, want)
 	}
 }

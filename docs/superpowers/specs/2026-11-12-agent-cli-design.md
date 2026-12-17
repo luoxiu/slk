@@ -98,6 +98,10 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 
 - 发消息；target 是消息链接时回到那条消息的 thread 里。`--thread-ts` 不像 ts 就是参数错，不发请求。
 - 用 slk 的 `SendMessage` / `SendReply`，正文格式和 slk 界面里发的一样：从上游 0.50 起是 Slack mrkdwn（`*粗*`、`_斜_`、`~删~`），不再是 markdown。
+- markdown 的 `**粗**` 也认（2026-12-17 定）：HQ 起草 Slack 的规矩、Ivy 卡上的草稿、Slack MCP 都写 `**粗**`，slk 这条路要是原样露星号，几十个 agent 的习惯和好几份文档都得改，而且只有 slk 跟 MCP 不一样，更容易写错。
+  做法只在 fork 的 agentcmd 层：`agentBody`（`cmd/slk/agentcmd_text.go`）在正文交给上游之前把 `**x**` 换成 `*x*`，行内代码和代码块里的不换，上游文件不动；`*x*` 照上游当粗体。
+  mrkdwn 只在词的边界认 `*`，所以 `**x**` 紧贴着中文、全角标点（对 mrkdwn 来说都是词的一部分）时，那一边补一个空格。
+  send、回 thread、定时发、edit、草稿 create 和 update、附件说明都过它；`TestAgentBodyBoldsInMrkdwn` 拿上游的 `mrkdwn.Convert` 核转出来的确实是粗体。
 - 输出 `{"ok": true, "channel_id": "C123", "ts": "…", "permalink": "…"}`，permalink 用 `slackurl.Build` 拼，不多调一次 API。
 - 带 `--at`（RFC 3339 或 Unix 秒）或 `--in`（`30m`、`2h`、`3d`，和 `later remind` 同一个解析）就是定时发，见下面「定时消息」。
 
@@ -212,7 +216,7 @@ Slack 的「稍后」（Later）。走网页版的 `saved.*` 接口。`list` 是
 - 受安全模式拦（别人看得到）。
 - 输出 `{"ok": true, "channel_id", "thread_ts"?, "files": [{"id","name","title","permalink"}]}`。拿不到消息的 ts（上传是异步并进消息的），所以没有 `ts`。
   permalink 是传完之后每个文件再调一次 `files.info` 拿的；这一步失败命令照样成功（文件已经发出去了，报失败会招来重发），只是那个文件没有 permalink，stderr 写一行。
-- 每个文件单独成一条消息（`UploadFile` 一次只传一个），说明文字挂在最后一个上。说明文字和 send 的正文一样按 markdown 写，转成 mrkdwn 作 `initial_comment`。
+- 每个文件单独成一条消息（`UploadFile` 一次只传一个），说明文字挂在最后一个上。说明文字和 send 的正文一样是 Slack mrkdwn（`**粗**` 经 `agentBody` 换成 `*粗*`），原样作 `initial_comment`。
 - 空文件也拒绝（slack-go 不收 0 字节，不先拦就会一批传到一半才失败）。1 GB 按十进制算。传到一半失败：退出码 1，stderr 列出已经发出去的文件。
   `files.completeUploadExternal`（把文件发进会话的那一步）出错、又不是 Slack 明确拒绝（slack-go 的 `SlackErrorResponse`）时，比如 5xx、连接断了、回了 ok 却没带文件，
   Slack 可能已经发出去了：stderr 说「第 i 个文件可能已经发出去了，重试前先看一下会话」，不说「什么都没传」。之前的两步出错和 Slack 明确拒绝，那个文件没发出去。

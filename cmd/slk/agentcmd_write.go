@@ -7,7 +7,8 @@
 // docs/superpowers/specs/2026-11-12-agent-cli-design.md.
 //
 // A send goes through slk's SendMessage / SendReply, so its formatting
-// is what the UI sends. Those try link chips (chat.unfurlLink plus up to
+// is what the UI sends, once agentBody (agentcmd_text.go) has made
+// markdown's **bold** mrkdwn's *bold*. Those try link chips (chat.unfurlLink plus up to
 // linkChipWait for a WebSocket frame) only while the client's socket is
 // live (lookupLinkChips checks wsLive); these commands never start one,
 // so a link in the text costs no extra request and no wait.
@@ -83,6 +84,7 @@ func runAgentMessageSend(ctx context.Context, env *agentEnv, args []string) erro
 	if err := checkAgentTS(f, "thread-ts", *threadFlag); err != nil {
 		return err
 	}
+	text := agentBody(pos[1])
 	var at time.Time
 	if schedule.set() {
 		if len(attach) > 0 {
@@ -110,16 +112,16 @@ func runAgentMessageSend(ctx context.Context, env *agentEnv, args []string) erro
 		thread = *threadFlag
 	}
 	if len(files) > 0 {
-		return uploadAgentFiles(ctx, env, client, target.ChannelID, thread, pos[1], files)
+		return uploadAgentFiles(ctx, env, client, target.ChannelID, thread, text, files)
 	}
 	if !at.IsZero() {
-		return scheduleAgentMessage(ctx, env, client, target.ChannelID, thread, pos[1], at)
+		return scheduleAgentMessage(ctx, env, client, target.ChannelID, thread, text, at)
 	}
 	var ts string
 	if thread == "" {
-		ts, _, err = client.SendMessage(ctx, target.ChannelID, pos[1])
+		ts, _, err = client.SendMessage(ctx, target.ChannelID, text)
 	} else {
-		ts, _, err = client.SendReply(ctx, target.ChannelID, thread, pos[1], false)
+		ts, _, err = client.SendReply(ctx, target.ChannelID, thread, text, false)
 	}
 	if err != nil {
 		return err
@@ -194,7 +196,7 @@ func runAgentMessageEdit(ctx context.Context, env *agentEnv, args []string) erro
 		return err
 	}
 	ts := agentMessageTS(*tsFlag, target)
-	if _, err := client.EditMessage(ctx, target.ChannelID, ts, pos[1]); err != nil {
+	if _, err := client.EditMessage(ctx, target.ChannelID, ts, agentBody(pos[1])); err != nil {
 		return err
 	}
 	return env.writeJSON(agentEditResult{OK: true, ChannelID: target.ChannelID, TS: ts})
