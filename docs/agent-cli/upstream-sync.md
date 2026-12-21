@@ -145,6 +145,7 @@ scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版�
 | 日期 | 分支和提交 | 在哪跑 | 结果 |
 | --- | --- | --- | --- |
 | 2026-12-17 | `t3/upstream-sync-agent-scheduled-send` 022f5c3f | as0，`SLK_SAFE_MODE=1` | `auth test`、`unreads`、`message list` 频道、`message list --thread-ts`（45 条）、`draft list`、`scheduled list`、`later list` 都退出码 0、出 JSON；频道和 thread 的 ts 跟装着的 agent.5 一模一样；`listen` 30 秒收到 6 行 |
+| 2026-12-21 | `sync/upstream-2026-12-21` d3629319（上游 v0.64.1） | as0，`scripts/agent-smoke.sh` | 退出码 0：`auth test`、`channel list`（含 `--cursor`）、`message list` 三种、`message get`、`user get`、`unreads`、`draft list`、`scheduled list`、`later list` 两版一样；`listen` 25 秒只字段一样。发了 `v0.64.1-agent.1` |
 
 ## 哪些直接做
 
