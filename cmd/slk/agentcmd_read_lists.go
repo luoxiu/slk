@@ -452,15 +452,21 @@ func agentPermalinkThreadTS(permalink string) string {
 // channel list
 // ---------------------------------------------------------------------
 
+// agentChannelEntry is one conversation. The two ext_shared flags are
+// left out when Slack did not send them: a caller deciding whether
+// outsiders can read the conversation must be able to tell "no" from
+// "unknown".
 type agentChannelEntry struct {
-	ID        string `json:"id"`
-	Name      string `json:"name"`
-	IsChannel bool   `json:"is_channel"`
-	IsGroup   bool   `json:"is_group"`
-	IsIM      bool   `json:"is_im"`
-	IsMpIM    bool   `json:"is_mpim"`
-	IsPrivate bool   `json:"is_private"`
-	User      string `json:"user,omitempty"`
+	ID                 string `json:"id"`
+	Name               string `json:"name"`
+	IsChannel          bool   `json:"is_channel"`
+	IsGroup            bool   `json:"is_group"`
+	IsIM               bool   `json:"is_im"`
+	IsMpIM             bool   `json:"is_mpim"`
+	IsPrivate          bool   `json:"is_private"`
+	IsExtShared        *bool  `json:"is_ext_shared,omitempty"`
+	IsPendingExtShared *bool  `json:"is_pending_ext_shared,omitempty"`
+	User               string `json:"user,omitempty"`
 }
 
 // runAgentChannelList is `slk channel list`: one users.conversations
@@ -493,6 +499,7 @@ func runAgentChannelList(ctx context.Context, env *agentEnv, args []string) erro
 			ID: ch.ID, Name: ch.Name,
 			IsChannel: ch.IsChannel, IsGroup: ch.IsGroup, IsIM: ch.IsIM,
 			IsMpIM: ch.IsMpIM, IsPrivate: ch.IsPrivate,
+			IsExtShared: ch.IsExtShared, IsPendingExtShared: ch.IsPendingExtShared,
 		}
 		if ch.IsIM {
 			e.User = ch.User

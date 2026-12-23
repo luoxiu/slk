@@ -825,6 +825,26 @@ func TestChannelListShapeAndCursor(t *testing.T) {
 	}
 }
 
+// The ext_shared flags are printed as Slack sent them, and a flag Slack
+// left out (as for a DM) or sent as null is absent, never false.
+func TestChannelListExtShared(t *testing.T) {
+	srv := newReadFake(t, map[string]func(url.Values) string{"/api/users.conversations": readFixed(`{"ok":true,"channels":[
+		 {"id":"C1","name":"with-partner","is_channel":true,"is_ext_shared":true,"is_pending_ext_shared":false},
+		 {"id":"C2","name":"invited","is_channel":true,"is_ext_shared":false,"is_pending_ext_shared":true},
+		 {"id":"C3","name":"internal","is_channel":true,"is_ext_shared":false,"is_pending_ext_shared":false},
+		 {"id":"C4","name":"null","is_channel":true,"is_ext_shared":null},
+		 {"id":"D1","is_im":true,"is_org_shared":false,"user":"U7"}]}`)})
+	code, out, errOut := runRead(t, srv, "channel", "list")
+	const channel = `"is_channel":true,"is_group":false,"is_im":false,"is_mpim":false,"is_private":false`
+	wantOut(t, code, out, errOut, `{"channels":[`+
+		`{"id":"C1","name":"with-partner",`+channel+`,"is_ext_shared":true,"is_pending_ext_shared":false},`+
+		`{"id":"C2","name":"invited",`+channel+`,"is_ext_shared":false,"is_pending_ext_shared":true},`+
+		`{"id":"C3","name":"internal",`+channel+`,"is_ext_shared":false,"is_pending_ext_shared":false},`+
+		`{"id":"C4","name":"null",`+channel+`},`+
+		`{"id":"D1","name":"","is_channel":false,"is_group":false,"is_im":true,"is_mpim":false,"is_private":false,"user":"U7"}],`+
+		`"next_cursor":""}`)
+}
+
 func TestChannelListEmpty(t *testing.T) {
 	srv := newReadFake(t, map[string]func(url.Values) string{"/api/users.conversations": readFixed(`{"ok":true,"channels":[]}`)})
 	code, out, errOut := runRead(t, srv, "channel", "list")
