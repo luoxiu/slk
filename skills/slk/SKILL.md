@@ -161,7 +161,8 @@ slk message scheduled list
   `channel_type` 是 `dm`、`mpim`、`channel`、`group`（私有频道）之一，按 `mention_count` 从多到少排。只在 thread 里有新回复的会话不单列，`threads` 告诉你有没有。
 - `search messages`：`{"messages": [...]}`，每条带 `permalink`，thread 里的回复的链接带 `?thread_ts=`。
   `--after`、`--before` 照 Slack 搜索的 `after:`、`before:`，都不含当天：要今天和昨天的，`--after` 写前天的日期。
-- `channel list`：`{"channels": [{"id","name","is_channel","is_group","is_im","is_mpim","is_private","user"}], "next_cursor": "…"}`。私信的 `user` 是对方的 ID，没有下一页时 `next_cursor` 是空字符串。
+- `channel list`：`{"channels": [{"id","name","is_channel","is_group","is_im","is_mpim","is_private","is_ext_shared","is_pending_ext_shared","user"}], "next_cursor": "…"}`。私信的 `user` 是对方的 ID，没有下一页时 `next_cursor` 是空字符串。
+  `is_ext_shared` 是跟公司外的人共用的频道（Slack Connect），`is_pending_ext_shared` 是共用还在等批准。Slack 没给时不输出这一格（私信常这样），没有就是不知道，别当成 false。
 - `user get`：`{"id","name","real_name","display_name","email","is_bot","deleted","is_restricted","is_ultra_restricted","is_stranger","tz","image_72"}`。
   `is_restricted`、`is_ultra_restricted` 是访客，`is_stranger` 是 Slack Connect 的外部人。账号名先比 `name`，比不上再比显示名，显示名重名时报错并列出几个 ID。
 - `--download-files`（`message get`、`message list` 都有）：文件下到 `~/.cache/slk/downloads/<文件 ID>/<文件名>`，文件对象多 `path`（绝对路径）和 `size`；某个没下成写 `download_error`，命令照样成功。

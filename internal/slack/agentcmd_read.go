@@ -117,31 +117,52 @@ func (c *Client) ReadThreadMessage(ctx context.Context, channelID, root, ts stri
 	}
 }
 
+// ConversationEntry is one users.conversations item: slack-go's Channel
+// with the two Slack Connect flags as pointers, nil when Slack did not
+// send them. slack-go's plain bools read a missing flag as false, which
+// would call a conversation internal that Slack said nothing about (its
+// documented DM objects have neither flag). The fields here shadow the
+// embedded ones, which therefore stay false: read these.
+type ConversationEntry struct {
+	slack.Channel
+	IsExtShared        *bool `json:"is_ext_shared"`
+	IsPendingExtShared *bool `json:"is_pending_ext_shared"`
+}
+
 // ListConversationsPage returns one page of the conversations the user
 // is in (users.conversations: public and private channels, group DMs
 // and DMs, archived ones left out) and the cursor of the next page,
-// "" at the end.
-func (c *Client) ListConversationsPage(ctx context.Context, limit int, cursor string) ([]slack.Channel, string, error) {
+// "" at the end. It decodes the response itself so a missing Slack
+// Connect flag stays missing.
+func (c *Client) ListConversationsPage(ctx context.Context, limit int, cursor string) ([]ConversationEntry, string, error) {
 	if limit <= 0 {
 		limit = 200
 	}
 	if limit > 999 {
 		limit = 999
 	}
-	channels, next, err := c.api.GetConversationsForUser(&slack.GetConversationsForUserParameters{
-		Types:           []string{"public_channel", "private_channel", "mpim", "im"},
-		Limit:           limit,
-		Cursor:          cursor,
-		ExcludeArchived: true,
-	})
-	if err != nil {
+	form := url.Values{
+		"types":            {"public_channel,private_channel,mpim,im"},
+		"limit":            {strconv.Itoa(limit)},
+		"exclude_archived": {"true"},
+	}
+	if cursor != "" {
+		form.Set("cursor", cursor)
+	}
+	var resp struct {
+		Channels []ConversationEntry `json:"channels"`
+		Meta     struct {
+			NextCursor string `json:"next_cursor"`
+		} `json:"response_metadata"`
+	}
+	if err := c.agentPost(ctx, "users.conversations", form, &resp); err != nil {
 		var rl *slack.RateLimitedError
 		if errors.As(err, &rl) {
 			return nil, "", fmt.Errorf("listing conversations: rate limited, retry in %s", rl.RetryAfter.Round(time.Second))
 		}
 		return nil, "", fmt.Errorf("listing conversations: %w", err)
 	}
-	return channels, next, nil
+	return resp.Channels, resp.Meta.NextCursor, nil
 }
 
 // UserListEntry is one users.list member: the fields `slk user get`
