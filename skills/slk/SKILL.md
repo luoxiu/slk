@@ -1,6 +1,6 @@
 ---
 name: slk
-description: 用 slk 命令行读写 Slack：打开消息链接、读 thread 和频道历史、看未读、搜消息、查人（ID、邮箱、账号名）、列会话、下载附件、看 Later，发消息、回 thread、定时发、传文件、加 reaction、改和删自己的消息、建原生草稿、标记已读，用 `slk listen` 实时收消息事件。走用户自己的 Slack 登录态，不建 Slack app、不要 bot token。Use when the user shares a slack.com link or asks to read, search, draft, reply to or watch Slack messages from the command line.
+description: 用 slk 命令行读写 Slack：打开消息链接、读 thread 和频道历史、列订阅的 thread、看未读、搜消息、查人（ID、邮箱、账号名）、列会话、下载附件、看 Later，发消息、回 thread、定时发、传文件、加 reaction、改和删自己的消息、建原生草稿、标记已读，用 `slk listen` 实时收消息事件。走用户自己的 Slack 登录态，不建 Slack app、不要 bot token。Use when the user shares a slack.com link or asks to read, search, draft, reply to or watch Slack messages from the command line.
 ---
 
 # slk：给 agent 用的 Slack 命令行
@@ -68,7 +68,7 @@ slk 是 [gammons/slk](https://github.com/gammons/slk)（一个 Slack 终端客�
 - 参数写在位置参数前后都行：`slk message list C123 --limit 5` 和 `slk message list --limit 5 C123` 一样。
   `--` 之后全当位置参数，正文以 `-` 开头时用：`slk message send C123 -- "-1 这个方案不行"`。
 - 选 workspace：`--workspace <slug|team id|名字|域名>` > 环境变量 `SLK_WORKSPACE` > 消息链接的域名 > config 的 `default_workspace` > 只登了一个就用那个。
-- 被 Slack 限流时命令会等限流过去再重试，所以偶尔会慢几秒，不用自己重试。
+- 被 Slack 限流时，读命令会等 Slack 说的秒数再试同一页，所以偶尔会慢几秒到几十秒，不用自己重试；不想等就发 SIGINT 或 SIGTERM。
 - 不会打印 token 和 cookie，报错里也不会。
 
 ### `<target>` 三种写法
@@ -90,6 +90,7 @@ slk 是 [gammons/slk](https://github.com/gammons/slk)（一个 Slack 终端客�
   "ts": "1793932809.791579",
   "thread_ts": "1793932000.000100",
   "reply_count": 3,
+  "latest_reply": "1793932900.000200",
   "channel_id": "C123",
   "author": { "user_id": "U1", "bot_id": "B1", "username": "deploy-bot" },
   "content": "渲染好的正文（markdown）",
@@ -106,6 +107,7 @@ slk 是 [gammons/slk](https://github.com/gammons/slk)（一个 Slack 终端客�
   发消息的人也只有 ID：`author.username` 只有少数机器人消息带，大多数机器人和真人一样只有 `user_id`（机器人另带 `bot_id`），名字同样从 `referenced_users` 或 `user get` 拿。
 - 正文默认截到 4000 字，截了末尾有 `…`。`--max-body-chars -1` 不截，`--max-body-chars 300` 只要个摘要。
 - `thread_ts` 和 `ts` 一样的是 thread 的根；不一样的是 thread 里的回复。
+  `latest_reply` 是 thread 最新一条回复的 ts，只有根消息有（`message list` 读频道历史时根上就带着）；搜索结果里没有。
 - `reactions` 只在 `--include-reactions` 时有；`permalink` 只在搜索结果里有。
 
 ## 读
@@ -130,6 +132,10 @@ slk unreads --max-messages 3 --max-body-chars 600
 slk search messages "release train" --after 2026-11-01 --limit 30
 slk search messages "<@U012ABCDE>" --after 2026-11-10     # 点名某人的
 slk search messages "is:thread" --user U012ABCDE          # 某人在 thread 里发的
+
+# 他订阅的 thread（Slack「Threads」那一页），最新有回复的在前；--since 只要这个 ts 之后又有回复的
+slk thread list --limit 20
+slk thread list --since 1793932809.791579
 
 # 他在的会话（频道、私有频道、群聊、私信），一页最多 999 个，用 next_cursor 翻页
 slk channel list --limit 999
@@ -161,6 +167,8 @@ slk message scheduled list
   `channel_type` 是 `dm`、`mpim`、`channel`、`group`（私有频道）之一，按 `mention_count` 从多到少排。只在 thread 里有新回复的会话不单列，`threads` 告诉你有没有。
 - `search messages`：`{"messages": [...]}`，每条带 `permalink`，thread 里的回复的链接带 `?thread_ts=`。
   `--after`、`--before` 照 Slack 搜索的 `after:`、`before:`，都不含当天：要今天和昨天的，`--after` 写前天的日期。
+- `thread list`：`{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧。
+  `--since` 不含等于它的，翻到它就停，断得不久的话一次请求就够。最多 1000 个；`has_more` 为真是被 `--limit` 或 1000 截断了、还有符合的没给全。
 - `channel list`：`{"channels": [{"id","name","is_channel","is_group","is_im","is_mpim","is_private","is_ext_shared","is_pending_ext_shared","user"}], "next_cursor": "…"}`。私信的 `user` 是对方的 ID，没有下一页时 `next_cursor` 是空字符串。
   `is_ext_shared` 是跟公司外的人共用的频道（Slack Connect），`is_pending_ext_shared` 是共用还在等批准。Slack 没给时不输出这一格（私信常这样），没有就是不知道，别当成 false。
 - `user get`：`{"id","name","real_name","display_name","email","is_bot","deleted","is_restricted","is_ultra_restricted","is_stranger","tz","image_72"}`。
@@ -281,6 +289,9 @@ sleep 60; kill $pid          # SIGTERM，退出码 0
 
 - `{"type":"hello","team_id","user_id"}`：连上了，包括每次重连。
 - `{"type":"disconnected","error"}`：一次连接结束（断线、没连上都算），之后会自己重连，退避从 1 秒涨到 30 秒。
+  连上过又断的，`error` 是 `connection lost: <原因>; last frame <N>s ago`，比如 `connection lost: connection reset; last frame 12s ago`；N 是断的时候离最后一帧多少秒。
+  原因：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping 也算帧）是「timed out waiting for a frame」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
+  还没等到 `hello` 就断的，开头换成 `connection closed before hello`，后面一样。
 - `{"type":"message", …消息对象…, "changed": false, "mentions_me": true}`：新消息；`changed` 为真是有人改了一条消息。`mentions_me` 是这条点了当前用户的名。
 - `{"type":"message_deleted","channel_id","ts"}`
 - `{"type":"reaction_added"|"reaction_removed","channel_id","ts","user_id","emoji"}`
@@ -291,6 +302,7 @@ sleep 60; kill $pid          # SIGTERM，退出码 0
 - **不过滤。** 用户所在的所有频道、私信、群聊的消息都会来，包括他没参与的 thread 里的回复，也包括他自己发的。要什么自己挑：
   私信看 `channel_id` 是不是 `D` 开头，点名看 `mentions_me`，他自己发的看 `author.user_id` 是不是 `hello` 里的 `user_id`。
 - **断线期间的消息不会补发。** 看到 `disconnected` 之后的那个 `hello`，用 `search messages` 或 `message list --oldest <断线前最后一条的 ts>` 补读一次。
+  频道历史里没有 thread 里的回复，订阅的 thread 用 `thread list --since <断线前最后一条的 ts>` 找出有新回复的，再逐个 `message list --thread-ts` 读。
   不要在 `disconnected` 那一刻补，那时多半还断着网。第一次启动也一样：先起 `listen`，等到第一个 `hello` 再补读启动之前漏掉的，这样补读和监听之间没有空档。
 - 退出码：0 是收到 SIGINT、SIGTERM；2 是 token 失效，要用户重新 `slk --add-workspace`；1 是 stdout 写不进去这类本地问题。网络问题不退出，一直重连。
   要长期跑就交给 launchd、systemd 这类会自动拉起的东西。

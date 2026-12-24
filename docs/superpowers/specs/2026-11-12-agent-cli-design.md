@@ -18,7 +18,7 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 其余全是新文件：`cmd/slk/agentcmd*.go`（`package main`），要给 `internal/slack` 加方法就新建 `internal/slack/agentcmd_*.go`。不碰 `internal/ui` 和界面相关的任何东西。
 上游已经有的能力（草稿、定时发）直接用上游的，不再自己写一份。实在要改上游文件的地方（现在有几处）列在 `docs/agent-cli/upstream-sync.md`，每周同步时照那份清单查。
 
-命令词：`message`、`channel`、`user`、`search`、`unreads`、`listen`、`auth`、`later`。
+命令词：`message`、`thread`、`channel`、`user`、`search`、`unreads`、`listen`、`auth`、`later`。
 
 ## 通用约定
 
@@ -28,6 +28,7 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
   调用方只看退出码和 stderr 里的错误码字符串，不解析别的。
 - 参数可以写在位置参数前面或后面（`message list C123 --limit 5` 和 `message list --limit 5 C123` 一样）。`--` 之后全是位置参数，用来传以 `-` 开头的正文或 emoji 名。
   Go 的 `flag` 碰到第一个位置参数就停，所以要有一个公共的解析函数，所有命令都用它。
+- 读命令撞上 429 就等 `Retry-After` 说的秒数再试同一页，已经翻过的页不重读，等的时候 ctx 取消就停（`agentRetryRateLimit`、`WaitOutRateLimit`）。
 - 不打印 token、cookie，日志和报错里也不打。
 - `--workspace <slug|team id|名字>` 选 workspace，复用 `selectExportToken` 的规则，默认取环境变量 `SLK_WORKSPACE`。
   都没写时：目标是消息链接，按链接的域名选；再不行用 `config.toml` 里 `[general] default_workspace`（TUI 开场选哪个也看它）；只存了一个 workspace 时用那一个。
@@ -58,6 +59,7 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
   "ts": "1793932809.791579",
   "thread_ts": "1793932000.000100",
   "reply_count": 3,
+  "latest_reply": "1793932900.000200",
   "channel_id": "C123",
   "author": { "user_id": "U1", "bot_id": "B1", "username": "deploy-bot" },
   "content": "正文",
@@ -70,6 +72,7 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 ```
 
 - 空值的字段不输出（`omitempty`），但 `ts`、`author`、`content` 总在。
+- `latest_reply` 是 Slack 给的 thread 最新一条回复的 ts，只在根消息上有。
 - `content` 照 agent-slack 0.10.2 的 `renderSlackMessageContent` 渲染（`cmd/slk/agentcmd_content.go`），从 agent-slack 换过来后读到的字一样：
   - 先取 blocks（section 的 text、fields 和带链接的按钮，actions 里带链接的按钮，context 的文字，image，rich_text 转成 mrkdwn；header、divider 不出字）和 attachments（转发的消息是一行 `*Forwarded from …*` 加 `> ` 引用的原文；其余是 pretext、带链接的 title、text、fields，都没有才用 fallback），两段之间空一行；都没有才用 `text`。
   - 再转成 markdown：`<url|字>` → `[字](url)`，`<url>` → `url`（只认 http、https），`<#C…|名>` → `#名`，`<@U…|名>` → `@名`，`<@U…>` → `@U…`，`<!here>` 这类 → `@here`，`&lt; &gt; &amp;` 还原，`:shortcode:` 换成 emoji（用 slk 的表；自定义的、不认识的原样留着）。rich_text 里的频道提及没有名字，留成 `<#C…>`，agent-slack 也这样。
@@ -131,6 +134,13 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 
 - `--after`、`--before` 拼成 `after:`、`before:`，`--user U` 拼成 `from:<@U>`。按时间倒序（`sort=timestamp`）。`--limit` 默认 20。
 - 输出 `{"messages": [...]}`，每条带 `channel_id` 和 Slack 给的 `permalink` 原文：thread 里的回复链接里带 `?thread_ts=`，靠它能找到 thread 的根。
+
+### `slk thread list [--since TS] [--limit N]`
+
+- 用户订阅的 thread，走 `subscriptions.thread.getView`，翻页和界面共用 `internal/slack/client.go` 的 `walkThreadSubscriptions`。
+- 输出 `{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧（Slack 给的顺序）。没有回复的 thread `latest_reply` 是空字符串。
+- `--since` 只留 `latest_reply` 严格大于它的，翻到最后一项不大于它的那一页就停。
+- `--limit` 默认和上限都是 1000。`has_more` 为真当且仅当还有符合 `--since` 的没给出来：多读一项来判断，正好读完不算。
 
 ### `slk channel list [--limit N] [--cursor C]`
 
@@ -257,7 +267,11 @@ Slack 的「稍后」（Later）。走网页版的 `saved.*` 接口。`list` 是
 `disconnected` 的 `error` 和 stderr 那一行写出去之前都过一遍脱敏：去掉 URL 的查询串（`?` 起到空格或引号为止），`xox[a-z]-…` 形状的 token 和 cookie 换成 `[redacted]`。
 websocket 的 URL 在查询串里带着 token，gorilla/websocket 解析不了这个 URL 时会把它原样写进错误。
 
-已知限制：握手被拒（HTTP 401/403）时 `StartWebSocket` 把响应丢了，看不到状态码，只能靠上面那次 `auth.test` 判断；`disconnected` 的 `error` 也只能写成固定的「connection lost」「connection closed before hello」，读错误被库吞了。要改得动 `internal/slack/client.go`，先不动。
+已知限制：握手被拒（HTTP 401/403）时 `StartWebSocket` 把响应丢了，看不到状态码，只能靠上面那次 `auth.test` 判断。
+
+连上之后断的，`error` 是「connection lost: <原因>; last frame <N>s ago」，没等到 `hello` 的开头换成「connection closed before hello」。
+读循环把错误和最后一帧的时间记进 `wsTrace`，`Client.WebSocketEndReason` 归成几类：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping 也算帧）是「timed out waiting for a frame」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
+网络错误的原文带两头的 IP 和端口，所以只取分类或最里层那句；关闭帧里对方写的文字也不带。
 
 给调用方：在 `disconnected` 之后的那个 `hello` 上补一次轮询，不要在 `disconnected` 那一刻补，那时多半还断着网，补了也白补。断着的时候 `disconnected` 最多每 30 秒出一行。
 

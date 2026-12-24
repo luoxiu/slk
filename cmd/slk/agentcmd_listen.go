@@ -87,6 +87,7 @@ type listenSocket interface {
 	StopWebSocket() error
 	WsDone() <-chan struct{}
 	CheckAuth(context.Context) error
+	WebSocketEndReason() string
 }
 
 var _ listenSocket = (*slackclient.Client)(nil)
@@ -258,10 +259,11 @@ func (l *agentListener) await(ctx context.Context, sock listenSocket, s *listenS
 			// The reader stopped but left the connection open; close it
 			// now rather than at the next garbage collection.
 			_ = sock.StopWebSocket()
+			what := "connection lost"
 			if !s.hello.Load() {
-				return "connection closed before hello", nil
+				what = "connection closed before hello"
 			}
-			return "connection lost", nil
+			return what + ": " + sock.WebSocketEndReason(), nil
 		case <-noHello:
 			if s.hello.Load() {
 				noHello = nil

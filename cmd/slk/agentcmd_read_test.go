@@ -1127,3 +1127,166 @@ func TestMessageListThreadDedupesRepeatedRootAndCapsUniqueMessages(t *testing.T)
 		t.Error("root missing")
 	}
 }
+
+// ---------------------------------------------------------------------
+// thread list
+// ---------------------------------------------------------------------
+
+// threadsView is a fake subscriptions.thread.getView over total
+// subscribed threads, pageSize to a page: newest latest_reply first,
+// current_ts exclusive. Thread i's latest reply is threadsViewReply(i);
+// the newest is i = 0.
+func threadsView(total, pageSize int) func(url.Values) string {
+	return func(form url.Values) string {
+		i := 0
+		for cur := form.Get("current_ts"); cur != "" && i < total && threadsViewReply(i) >= cur; i++ {
+		}
+		end := min(i+pageSize, total)
+		var items []string
+		for ; i < end; i++ {
+			items = append(items, fmt.Sprintf(`{"root_msg":{"channel":"C%d","ts":"1700000000.000100","thread_ts":"1700000000.000100","latest_reply":%q,"last_read":"1700000000.000200","reply_count":3,"subscribed":true}}`, i, threadsViewReply(i)))
+		}
+		return fmt.Sprintf(`{"ok":true,"threads":[%s],"has_more":%t}`, strings.Join(items, ","), end < total)
+	}
+}
+
+func threadsViewReply(i int) string { return fmt.Sprintf("%d.000100", 1790009999-i) }
+
+// TestThreadList: --since is exclusive and stops the paging at the first
+// page that reaches it, and has_more is true exactly when --limit or the
+// 1000 cap left out a thread --since lets through.
+func TestThreadList(t *testing.T) {
+	cases := []struct {
+		name     string
+		total    int
+		args     []string
+		want     int
+		wantMore bool
+		wantReqs int
+	}{
+		{"all", 25, nil, 25, false, 3},
+		{"since inside the second page", 25, []string{"--since", threadsViewReply(12)}, 12, false, 2},
+		{"since older than everything", 25, []string{"--since", "1600000000"}, 25, false, 3},
+		{"nothing new", 25, []string{"--since", threadsViewReply(0)}, 0, false, 1},
+		{"limit cuts before since", 25, []string{"--since", threadsViewReply(12), "--limit", "5"}, 5, true, 1},
+		{"limit exactly reaches since", 25, []string{"--since", threadsViewReply(10), "--limit", "10"}, 10, false, 2},
+		{"hard cap", 1001, []string{"--limit", "5000"}, 1000, true, 101},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": threadsView(tc.total, 10)})
+			code, out, errOut := runRead(t, srv, append([]string{"thread", "list"}, tc.args...)...)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, errOut)
+			}
+			var got struct {
+				Threads []struct {
+					LatestReply string `json:"latest_reply"`
+				} `json:"threads"`
+				HasMore bool `json:"has_more"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			if len(got.Threads) != tc.want || got.HasMore != tc.wantMore {
+				t.Errorf("%d threads, has_more %t; want %d, %t", len(got.Threads), got.HasMore, tc.want, tc.wantMore)
+			}
+			for i, th := range got.Threads {
+				if th.LatestReply != threadsViewReply(i) {
+					t.Fatalf("thread %d has latest_reply %s, want %s (newest first)", i, th.LatestReply, threadsViewReply(i))
+				}
+			}
+			if n := len(srv.requestsTo("/api/subscriptions.thread.getView")); n != tc.wantReqs {
+				t.Errorf("%d requests, want %d", n, tc.wantReqs)
+			}
+		})
+	}
+}
+
+func TestThreadListShape(t *testing.T) {
+	srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": threadsView(1, 10)})
+	code, out, errOut := runRead(t, srv, "thread", "list")
+	wantOut(t, code, out, errOut, `{"threads":[{"channel_id":"C0","thread_ts":"1700000000.000100","latest_reply":"1790009999.000100","last_read":"1700000000.000200","reply_count":3}],"has_more":false}`)
+
+	srv = newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": threadsView(0, 10)})
+	code, out, errOut = runRead(t, srv, "thread", "list")
+	wantOut(t, code, out, errOut, `{"threads":[],"has_more":false}`)
+}
+
+// ---------------------------------------------------------------------
+// rate limits
+// ---------------------------------------------------------------------
+
+// TestReadsWaitOutRateLimit: a 429 is waited out and the same page asked
+// for again; the pages before it are not read twice.
+func TestReadsWaitOutRateLimit(t *testing.T) {
+	// secondLimited answers the second request with a 429 (Retry-After 1).
+	secondLimited := func(next func(url.Values) string) func(url.Values) string {
+		var n atomic.Int32
+		return func(form url.Values) string {
+			if n.Add(1) == 2 {
+				return "429 1"
+			}
+			return next(form)
+		}
+	}
+	cases := []struct {
+		name, path, pageKey string
+		handler             func(url.Values) string
+		args                []string
+		wantPages           []string // pageKey of each request
+	}{
+		{"history", "/api/conversations.history", "cursor", onceLimited(`{"ok":true,"messages":[]}`),
+			[]string{"message", "list", "C123"}, []string{"", ""}},
+		{"thread, mid-paging", "/api/conversations.replies", "cursor", secondLimited(replyPages(t)),
+			[]string{"message", "list", "C123", "--thread-ts", "1700000001.000100"}, []string{"", "PAGE2", "PAGE2"}},
+		{"search", "/api/search.messages", "page", onceLimited(`{"ok":true,"messages":{"matches":[]}}`),
+			[]string{"search", "messages", "x"}, []string{"", ""}},
+		{"channel list", "/api/users.conversations", "cursor", onceLimited(`{"ok":true,"channels":[]}`),
+			[]string{"channel", "list", "--cursor", "P7"}, []string{"P7", "P7"}},
+		{"thread list, mid-paging", "/api/subscriptions.thread.getView", "current_ts", secondLimited(threadsView(15, 10)),
+			[]string{"thread", "list"}, []string{"", threadsViewReply(9), threadsViewReply(9)}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			srv := newReadFake(t, map[string]func(url.Values) string{tc.path: tc.handler})
+			if code, _, errOut := runRead(t, srv, tc.args...); code != 0 {
+				t.Fatalf("exit %d: %s", code, errOut)
+			}
+			var pages []string
+			for _, r := range srv.requestsTo(tc.path) {
+				pages = append(pages, r.form.Get(tc.pageKey))
+			}
+			if strings.Join(pages, ",") != strings.Join(tc.wantPages, ",") {
+				t.Errorf("requested pages %q, want %q", pages, tc.wantPages)
+			}
+		})
+	}
+}
+
+// TestRateLimitWaitEndsWithContext: a signal during the wait ends the
+// command instead of sleeping it out.
+func TestRateLimitWaitEndsWithContext(t *testing.T) {
+	for path, args := range map[string][]string{
+		"/api/conversations.replies":        {"message", "list", "C123", "--thread-ts", "1700000001.000100"},
+		"/api/subscriptions.thread.getView": {"thread", "list"},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		defer cancel()
+		srv := newReadFake(t, map[string]func(url.Values) string{path: func(url.Values) string {
+			time.AfterFunc(50*time.Millisecond, cancel)
+			return "429 600"
+		}})
+		var calls []openCall
+		env, stdout, stderr := agentTestEnv(nil, fakeAgentOpener(t, srv, &calls))
+		exit := make(chan int, 1)
+		go func() { exit <- runAgent(ctx, env, args) }()
+		select {
+		case code := <-exit:
+			wantFail(t, code, stdout.String(), stderr.String(), 1, "context canceled")
+		case <-time.After(5 * time.Second):
+			t.Fatalf("%q still waiting after its context ended", args)
+		}
+	}
+}

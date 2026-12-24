@@ -50,6 +50,7 @@ git diff --stat upstream/main HEAD
 | `cmd/slk/agentcmd*.go`、`internal/slack/agentcmd*.go` | agent 命令，全是 fork 自己的文件，上游不碰 |
 | `scripts/agent-release.sh`、`scripts/agent-smoke.sh` | 打 agent 版本的包、拿真 Slack 比新旧两版，见「发版」「怎么验」 |
 | `cmd/slk/main.go` | 3 处插入，见下面第 1 条 |
+| `internal/slack/client.go` | 读循环记断线原因、订阅 thread 的翻页拆成 `walkThreadSubscriptions`，见第 8 条 |
 | `internal/slack/drafts.go` | `listDrafts` 多一个 `activeOnly` 参数，见第 3 条 |
 | `internal/slack/mrkdwn/cjk_url.go`、`cjk_url_test.go`，`parser.go` 里 3 行 | 中文旁边的 URL，见第 4 条 |
 | `internal/slack/mrkdwn/convert_test.go`、`internal/ui/messages/blockkit/richtext_mrkdwn_user_test.go` | 改了上游 3 个测试用例的期望，见第 4 条 |
@@ -60,7 +61,7 @@ git diff --stat upstream/main HEAD
 ## 常冲突的几块
 
 1. `cmd/slk/main.go`。fork 在这里只加了 3 处：
-   - 子命令 switch 里一行 `case "message", "channel", … "later": os.Exit(runAgentCommand(os.Args[1:]))`；
+   - 子命令 switch 里一行 `case "message", "thread", "channel", … "later": os.Exit(runAgentCommand(os.Args[1:]))`；
    - 读配置之前调 `refuseTUI`（没终端、或者第一个词不认识时打印 agent 用法，不进 TUI）；
    - `printHelp` 末尾调 `printAgentCommands`。
 
@@ -104,6 +105,14 @@ git diff --stat upstream/main HEAD
 
 7. `AGENTS.md`、`README.md`、CI、`.goreleaser.yaml`、`Makefile`：fork 不改，冲突一律取上游的。
 
+8. `internal/slack/client.go`。fork 改了两块，类型和说明文字的实现都在 `internal/slack/agentcmd_listen.go`、`agentcmd_read.go`：
+   - `StartWebSocket` 里记断线原因：`Client` 多一个 `wsTrace` 字段，建连接时 `newWSTrace()`，pong、ping 处理函数和读到消息的地方各调一次 `trace.frame()`，`ReadMessage` 报错的分支调一次 `trace.end(err)`。
+     上游重写读循环就把这几行补回去：凡是续读超时的地方都要 `trace.frame()`。
+   - `ListThreadSubscriptions` 的翻页循环拆成 `walkThreadSubscriptions(ctx, 重试次数, visit)`，`slk thread list` 也用它；`ListThreadSubscriptions` 自己的行为没变（429 最多重试 3 次、1000 条封顶）。
+     `ThreadSubscriptionView` 多一个 `LatestReply`。上游改了翻页，改进这个函数里，不要给 agent 命令另抄一份。
+
+   验：`go test ./internal/slack -run 'WebSocketEndReason|ListThreadSubscriptions'`、`go test ./cmd/slk -run 'ThreadList|Listen'`。
+
 ## 怎么验
 
 和 CI 一样，全过才推：
@@ -131,7 +140,7 @@ scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版�
 
 它强制 `SLK_SAFE_MODE=1`，两版各跑一遍 Ivy（quentin-hq 里读 Slack 的程序）用的只读命令：
 `auth test`、`channel list --limit 999 [--cursor]`、`message list <频道> --max-body-chars -1 --resolve-users`、同一句加 `--thread-ts`、`message list <频道> --include-reactions --resolve-users --max-body-chars 400`、`message get <频道> --ts`、`user get`，
-再加 `unreads`、`message draft list`、`message scheduled list`、`later list`。频道、ts、用户 id 从这台 `channel list`、`message list` 的结果里现取。
+再加 `unreads`、`thread list --limit 20`、`message draft list`、`message scheduled list`、`later list`。频道、ts、用户 id 从这台 `channel list`、`message list` 的结果里现取。
 每条的两份输出 `jq -S` 后比，报「一样」「只字段一样」（值变了，多半是两次之间来了新消息、计数动了）「字段不同」（列出只有一边有的字段路径）；
 `listen` 两版同时跑 25 秒，按事件类型比键。输出都留在它最后打印的目录里。
 

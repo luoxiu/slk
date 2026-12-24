@@ -112,6 +112,10 @@ type Client struct {
 	// call after the socket is live is a race).
 	wsEventGate func([]byte) bool
 
+	// wsTrace records why and when the current socket ended, for
+	// WebSocketEndReason (agentcmd_listen.go).
+	wsTrace *wsTrace
+
 	// apiBaseURL is the workspace-specific Web API root, e.g.
 	// "https://slack.com/api/" for non-grid workspaces or
 	// "https://hackclub.enterprise.slack.com/api/" for enterprise grids.
@@ -545,6 +549,8 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 	}
 	c.wsConn = conn
 	c.wsDone = make(chan struct{})
+	trace := newWSTrace()
+	c.wsTrace = trace
 
 	// Detect dead connections: set a read deadline that resets on every
 	// incoming message or pong. Slack sends pings ~every 30s, so a 60s
@@ -553,10 +559,12 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 	const wsTimeout = 60 * time.Second
 	conn.SetReadDeadline(time.Now().Add(wsTimeout))
 	conn.SetPongHandler(func(string) error {
+		trace.frame()
 		conn.SetReadDeadline(time.Now().Add(wsTimeout))
 		return nil
 	})
 	conn.SetPingHandler(func(msg string) error {
+		trace.frame()
 		conn.SetReadDeadline(time.Now().Add(wsTimeout))
 		c.wsMu.Lock()
 		defer c.wsMu.Unlock()
@@ -572,12 +580,14 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 		for {
 			_, message, err := conn.ReadMessage()
 			if err != nil {
+				trace.end(err)
 				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
 					return
 				}
 				// Read error (timeout, connection closed, etc.) — exit loop
 				return
 			}
+			trace.frame()
 			// Reset deadline on every successful read
 			conn.SetReadDeadline(time.Now().Add(wsTimeout))
 			messages <- message
@@ -2059,6 +2069,9 @@ type ThreadSubscription struct {
 type ThreadSubscriptionView struct {
 	Subscription ThreadSubscription
 	RootMessage  slack.Message
+	// LatestReply is root_msg.latest_reply, the Threads view's sort
+	// key; "" when the thread has no replies.
+	LatestReply string
 }
 
 // listThreadSubscriptionsResponse decodes one page of
@@ -2131,34 +2144,57 @@ const listThreadSubscriptionsMaxRateLimitRetries = 3
 
 func (c *Client) ListThreadSubscriptions(ctx context.Context) ([]ThreadSubscriptionView, error) {
 	var all []ThreadSubscriptionView
+	err := c.walkThreadSubscriptions(ctx, listThreadSubscriptionsMaxRateLimitRetries, func(page []ThreadSubscriptionView, _ string) bool {
+		all = append(all, page...)
+		if len(all) >= listThreadSubscriptionsHardCap {
+			debuglog.Backfill("ListThreadSubscriptions: hit hard cap %d, stopping", listThreadSubscriptionsHardCap)
+			all = all[:listThreadSubscriptionsHardCap]
+			return false
+		}
+		return true
+	})
+	if err != nil {
+		return nil, err
+	}
+	return all, nil
+}
+
+// walkThreadSubscriptions is ListThreadSubscriptions' paging: it hands
+// visit each page's subscribed threads in Slack's order (newest
+// latest_reply first) and oldest, the position of the page's last item,
+// until Slack has no more pages or visit returns false. A 429 is waited
+// out and the same page asked for again, at most maxRateLimitRetries
+// times in a row; a negative number means until ctx ends.
+func (c *Client) walkThreadSubscriptions(ctx context.Context, maxRateLimitRetries int, visit func(page []ThreadSubscriptionView, oldest string) bool) error {
 	currentTS := ""
 	rateLimitRetries := 0
 	for {
 		body, err := c.callListThreadSubscriptions(ctx, currentTS)
 		if err != nil {
 			var rl *rateLimitError
-			if errors.As(err, &rl) && rateLimitRetries < listThreadSubscriptionsMaxRateLimitRetries {
+			if errors.As(err, &rl) && (maxRateLimitRetries < 0 || rateLimitRetries < maxRateLimitRetries) {
 				rateLimitRetries++
 				// Retry the SAME page: currentTS deliberately does
 				// not advance.
 				select {
 				case <-ctx.Done():
-					return nil, ctx.Err()
+					return ctx.Err()
 				case <-time.After(rl.retryAfter):
 				}
 				continue
 			}
-			return nil, err
+			return err
 		}
 		rateLimitRetries = 0
 		var resp listThreadSubscriptionsResponse
 		if err := json.Unmarshal(body, &resp); err != nil {
-			return nil, fmt.Errorf("parsing subscriptions.thread.getView: %w (body=%s)", err, truncateForLog(body))
+			return fmt.Errorf("parsing subscriptions.thread.getView: %w (body=%s)", err, truncateForLog(body))
 		}
 		if !resp.OK {
-			return nil, fmt.Errorf("subscriptions.thread.getView: %s (body=%s)", resp.Error, truncateForLog(body))
+			return fmt.Errorf("subscriptions.thread.getView: %s (body=%s)", resp.Error, truncateForLog(body))
 		}
 		nextTS := ""
+		var page []ThreadSubscriptionView
 		for _, item := range resp.Threads {
 			var sm slackThreadRootMsg
 			if err := json.Unmarshal(item.RootMsg, &sm); err != nil {
@@ -2184,7 +2220,7 @@ func (c *Client) ListThreadSubscriptions(ctx context.Context) ([]ThreadSubscript
 				debuglog.Backfill("ListThreadSubscriptions: root_msg slack.Message decode err=%v; subscription kept without RootMessage", err)
 				raw = slack.Message{}
 			}
-			all = append(all, ThreadSubscriptionView{
+			page = append(page, ThreadSubscriptionView{
 				Subscription: ThreadSubscription{
 					ChannelID: sm.Channel,
 					ThreadTS:  sm.ThreadTS,
@@ -2192,23 +2228,19 @@ func (c *Client) ListThreadSubscriptions(ctx context.Context) ([]ThreadSubscript
 					Active:    sm.Subscribed,
 				},
 				RootMessage: raw,
+				LatestReply: sm.LatestReply,
 			})
-			if len(all) >= listThreadSubscriptionsHardCap {
-				debuglog.Backfill("ListThreadSubscriptions: hit hard cap %d, stopping", listThreadSubscriptionsHardCap)
-				return all, nil
-			}
 		}
-		if !resp.HasMore {
-			break
+		if !visit(page, nextTS) || !resp.HasMore {
+			return nil
 		}
 		// Slack ts are fixed-width "secs.micros", so string order is
 		// time order.
 		if nextTS == "" || (currentTS != "" && nextTS >= currentTS) {
-			return nil, fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q next=%q)", currentTS, nextTS)
+			return fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q next=%q)", currentTS, nextTS)
 		}
 		currentTS = nextTS
 	}
-	return all, nil
 }
 
 func (c *Client) callListThreadSubscriptions(ctx context.Context, currentTS string) ([]byte, error) {

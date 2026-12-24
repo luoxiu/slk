@@ -1,6 +1,6 @@
 // This file implements `slk message list` and `slk message get`; the
-// other read-only commands (unreads, search messages, channel list,
-// user get) are in agentcmd_read_lists.go. The contract is
+// other read-only commands (unreads, search messages, thread list,
+// channel list, user get) are in agentcmd_read_lists.go. The contract is
 // docs/superpowers/specs/2026-11-12-agent-cli-design.md.
 
 package main
@@ -151,7 +151,9 @@ func runAgentMessageList(ctx context.Context, env *agentEnv, args []string) erro
 			return fmt.Errorf("thread_not_found: no thread at %s in %s", root, target.ChannelID)
 		}
 	} else {
-		msgs, err = client.ReadHistory(ctx, target.ChannelID, *oldest, *latest, false, *limit)
+		msgs, err = agentRetryRateLimit(ctx, func() ([]slack.Message, error) {
+			return client.ReadHistory(ctx, target.ChannelID, *oldest, *latest, false, *limit)
+		})
 		if err != nil {
 			return err
 		}
@@ -286,7 +288,9 @@ func runAgentMessageGet(ctx context.Context, env *agentEnv, args []string) error
 
 	var found *slack.Message
 	if threadTS != "" && threadTS != ts {
-		found, err = client.ReadThreadMessage(ctx, target.ChannelID, threadTS, ts)
+		found, err = agentRetryRateLimit(ctx, func() (*slack.Message, error) {
+			return client.ReadThreadMessage(ctx, target.ChannelID, threadTS, ts)
+		})
 		if err != nil {
 			if strings.Contains(err.Error(), "thread_not_found") {
 				return fmt.Errorf("message_not_found: %s is not in thread %s of %s (%w)", ts, threadTS, target.ChannelID, err)
@@ -294,7 +298,9 @@ func runAgentMessageGet(ctx context.Context, env *agentEnv, args []string) error
 			return err
 		}
 	} else {
-		msgs, err := client.ReadHistory(ctx, target.ChannelID, ts, ts, true, 1)
+		msgs, err := agentRetryRateLimit(ctx, func() ([]slack.Message, error) {
+			return client.ReadHistory(ctx, target.ChannelID, ts, ts, true, 1)
+		})
 		if err != nil {
 			return err
 		}
