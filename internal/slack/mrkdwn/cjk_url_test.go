@@ -17,8 +17,7 @@ import (
 // text of every text and link element, concatenated.
 func sectionLinks(blk *slack.RichTextBlock) (links []string, text string) {
 	var b strings.Builder
-	var walk func(els []slack.RichTextSectionElement)
-	walk = func(els []slack.RichTextSectionElement) {
+	walk := func(els []slack.RichTextSectionElement) {
 		for _, e := range els {
 			switch e := e.(type) {
 			case *slack.RichTextSectionLinkElement:
