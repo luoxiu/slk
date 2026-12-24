@@ -20,6 +20,7 @@ import (
 	"sync"
 
 	"github.com/gammons/slk/internal/filedl"
+	"github.com/gammons/slk/internal/linkscheme"
 	slackclient "github.com/gammons/slk/internal/slack"
 	"github.com/gammons/slk/internal/slack/mrkdwn"
 	"github.com/gammons/slk/internal/slackhttp"
@@ -157,6 +158,40 @@ type agentUploadedFile struct {
 	Permalink string `json:"permalink,omitempty"`
 }
 
+// plainUnsafeLinks keeps a markdown link from becoming a mention once it
+// is written as <url|label>: [x](!channel) would be <!channel|x>, which
+// notifies everyone. A target without a link scheme goes back to the
+// literal text, and < > in what stays a link are escaped.
+func plainUnsafeLinks(elements []slack.RichTextElement) {
+	label := strings.NewReplacer("<", "&lt;", ">", "&gt;")
+	target := strings.NewReplacer("<", "%3C", ">", "%3E", "|", "%7C")
+	inline := func(els []slack.RichTextSectionElement) {
+		for i, e := range els {
+			l, ok := e.(*slack.RichTextSectionLinkElement)
+			if !ok {
+				continue
+			}
+			if linkscheme.HasPrefix(l.URL) {
+				l.URL, l.Text = target.Replace(l.URL), label.Replace(l.Text)
+				continue
+			}
+			els[i] = slack.NewRichTextSectionTextElement(label.Replace("["+l.Text+"]("+l.URL+")"), l.Style)
+		}
+	}
+	for _, e := range elements {
+		switch e := e.(type) {
+		case *slack.RichTextSection:
+			inline(e.Elements)
+		case *slack.RichTextQuote:
+			inline(e.Elements)
+		case *slack.RichTextPreformatted:
+			inline(e.Elements)
+		case *slack.RichTextList:
+			plainUnsafeLinks(e.Elements)
+		}
+	}
+}
+
 // uploadAgentFiles uploads files one at a time with slk's UploadFile
 // (files.getUploadURLExternal, the upload, files.completeUploadExternal),
 // into threadTS when it is set, with comment as the last file's initial
@@ -172,6 +207,7 @@ func uploadAgentFiles(ctx context.Context, env *agentEnv, client *slackclient.Cl
 	// turns those into <url|label>; as typed, Slack shows the brackets.
 	comment = strings.TrimSpace(comment)
 	if block := mrkdwn.Convert(comment); block != nil {
+		plainUnsafeLinks(block.Elements)
 		comment = blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
 	}
 	out := agentUploadResult{OK: true, ChannelID: channelID, ThreadTS: threadTS, Files: make([]agentUploadedFile, 0, len(files))}
