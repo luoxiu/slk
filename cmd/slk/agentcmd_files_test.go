@@ -856,3 +856,25 @@ func TestAgentSendAttachCommentIsMrkdwn(t *testing.T) {
 		t.Errorf("initial_comment %q, want %q", got, want)
 	}
 }
+
+// A markdown link whose target is a mention token stays literal text: as
+// <!channel|x> in initial_comment it would notify the whole channel.
+func TestAgentSendAttachCommentLinkIsNoMention(t *testing.T) {
+	a := writeTestFile(t, t.TempDir(), "a.txt", "alpha")
+	for in, want := range map[string]string{
+		"[x](!channel)":                       "[x](!channel)",
+		"list:\n- [x](@U123ABC)":              "[x](@U123ABC)",
+		"> [x](!here)":                        "[x](!here)",
+		"[<!channel>](https://e.com)":         "<https://e.com|&lt;!channel&gt;>",
+		"[a](https://e.com/?a=1&b=2) <!here>": "<https://e.com/?a=1&b=2|a> <!here>",
+	} {
+		srv := newUploadFake(t, 0, "")
+		if code, _, errOut := runUpload(t, srv, "message", "send", "C123", in, "--attach", a); code != 0 {
+			t.Fatalf("%q: exit %d, stderr %s", in, code, errOut)
+		}
+		got := srv.requestsTo("/api/files.completeUploadExternal")[0].form.Get("initial_comment")
+		if !strings.HasSuffix(got, want) || strings.Contains(strings.TrimSuffix(got, want), "<") {
+			t.Errorf("%q: initial_comment %q, want %q", in, got, want)
+		}
+	}
+}
