@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"slices"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -1133,21 +1134,35 @@ func TestMessageListThreadDedupesRepeatedRootAndCapsUniqueMessages(t *testing.T)
 // ---------------------------------------------------------------------
 
 // threadsView is a fake subscriptions.thread.getView over total
-// subscribed threads, pageSize to a page: newest latest_reply first,
-// current_ts exclusive. Thread i's latest reply is threadsViewReply(i);
-// the newest is i = 0.
-func threadsView(total, pageSize int) func(url.Values) string {
+// subscribed threads, pageSize to a page, in Slack's order: of those
+// older than current_ts, the unread ones first, then the read ones, each
+// newest first. Thread i's latest reply is threadsViewReply(i); the
+// newest is i = 0. All are read except the given ones.
+func threadsView(total, pageSize int, unread ...int) func(url.Values) string {
 	return func(form url.Values) string {
-		i := 0
-		for cur := form.Get("current_ts"); cur != "" && i < total && threadsViewReply(i) >= cur; i++ {
+		var order []int
+		for _, want := range []bool{true, false} {
+			for i := range total {
+				cur := form.Get("current_ts")
+				if slices.Contains(unread, i) == want && (cur == "" || threadsViewReply(i) < cur) {
+					order = append(order, i)
+				}
+			}
 		}
-		end := min(i+pageSize, total)
 		var items []string
-		for ; i < end; i++ {
-			items = append(items, fmt.Sprintf(`{"root_msg":{"channel":"C%d","ts":"1700000000.000100","thread_ts":"1700000000.000100","latest_reply":%q,"last_read":"1700000000.000200","reply_count":3,"subscribed":true}}`, i, threadsViewReply(i)))
+		for _, i := range order[:min(pageSize, len(order))] {
+			lastRead := threadsViewReply(i)
+			if slices.Contains(unread, i) {
+				lastRead = "1700000000.000200"
+			}
+			items = append(items, threadsViewItem(i, lastRead))
 		}
-		return fmt.Sprintf(`{"ok":true,"threads":[%s],"has_more":%t}`, strings.Join(items, ","), end < total)
+		return fmt.Sprintf(`{"ok":true,"threads":[%s],"has_more":%t}`, strings.Join(items, ","), len(order) > pageSize)
 	}
+}
+
+func threadsViewItem(i int, lastRead string) string {
+	return fmt.Sprintf(`{"root_msg":{"channel":"C%d","ts":"1700000000.000100","thread_ts":"1700000000.000100","latest_reply":%q,"last_read":%q,"reply_count":3,"subscribed":true}}`, i, threadsViewReply(i), lastRead)
 }
 
 func threadsViewReply(i int) string { return fmt.Sprintf("%d.000100", 1790009999-i) }
@@ -1205,13 +1220,62 @@ func TestThreadList(t *testing.T) {
 }
 
 func TestThreadListShape(t *testing.T) {
-	srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": threadsView(1, 10)})
+	srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": threadsView(1, 10, 0)})
 	code, out, errOut := runRead(t, srv, "thread", "list")
 	wantOut(t, code, out, errOut, `{"threads":[{"channel_id":"C0","thread_ts":"1700000000.000100","latest_reply":"1790009999.000100","last_read":"1700000000.000200","reply_count":3}],"has_more":false}`)
 
 	srv = newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": threadsView(0, 10)})
 	code, out, errOut = runRead(t, srv, "thread", "list")
 	wantOut(t, code, out, errOut, `{"threads":[],"has_more":false}`)
+}
+
+// TestThreadListUnreadFirst: unread threads come before newer ones that
+// were read, so they neither fail the list, end the paging nor move the
+// cursor past a read thread. Only a page full of them can hide one.
+func TestThreadListUnreadFirst(t *testing.T) {
+	cases := []struct {
+		name           string
+		unread         []int
+		args           []string
+		missing        []int
+		want           int
+		wantIncomplete bool
+	}{
+		{"unread older than a read one", []int{0, 1, 5}, nil, nil, 25, false},
+		{"unread from before since", []int{20, 23, 24}, []string{"--since", threadsViewReply(15)}, nil, 15, false},
+		{"limit keeps the newest", []int{20, 23, 24}, []string{"--limit", "5"}, nil, 5, false},
+		{"a page of unread hides 0 and 1", []int{2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12}, []string{"--since", threadsViewReply(18)}, []int{0, 1}, 16, true},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": threadsView(25, 10, tc.unread...)})
+			code, out, errOut := runRead(t, srv, append([]string{"thread", "list"}, tc.args...)...)
+			if code != 0 {
+				t.Fatalf("exit %d: %s", code, errOut)
+			}
+			var got struct {
+				Threads []struct {
+					LatestReply string `json:"latest_reply"`
+				} `json:"threads"`
+				Incomplete bool `json:"incomplete"`
+			}
+			if err := json.Unmarshal([]byte(out), &got); err != nil {
+				t.Fatal(err)
+			}
+			var replies, want []string
+			for _, th := range got.Threads {
+				replies = append(replies, th.LatestReply)
+			}
+			for i := 0; len(want) < tc.want; i++ {
+				if !slices.Contains(tc.missing, i) {
+					want = append(want, threadsViewReply(i))
+				}
+			}
+			if !slices.Equal(replies, want) || got.Incomplete != tc.wantIncomplete {
+				t.Errorf("incomplete %t, threads %v; want %t, %v", got.Incomplete, replies, tc.wantIncomplete, want)
+			}
+		})
+	}
 }
 
 // TestThreadListKeepsThreadsThatMoveWhilePaging: thread 15, on page two,
@@ -1225,7 +1289,7 @@ func TestThreadListKeepsThreadsThatMoveWhilePaging(t *testing.T) {
 		if n.Add(1) == 1 {
 			return body
 		}
-		moved := `{"root_msg":{"channel":"C15","ts":"1700000000.000100","thread_ts":"1700000000.000100","latest_reply":"` + threadsViewReply(15) + `","last_read":"1700000000.000200","reply_count":3,"subscribed":true}}`
+		moved := threadsViewItem(15, threadsViewReply(15))
 		if form.Get("current_ts") == "" {
 			return strings.Replace(body, `"threads":[`, `"threads":[`+strings.Replace(moved, threadsViewReply(15), newReply, 1)+",", 1)
 		}
@@ -1251,16 +1315,16 @@ func TestThreadListPageEndingWithoutLatestReply(t *testing.T) {
 	srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": func(form url.Values) string {
 		if form.Get("current_ts") == "1790000008.000100" {
 			return `{"ok":true,"has_more":false,"threads":[
-			 {"root_msg":{"channel":"C3","thread_ts":"1700000003.000100","latest_reply":"1790000007.000100","reply_count":1,"subscribed":true}}]}`
+			 {"root_msg":{"channel":"C3","thread_ts":"1700000003.000100","latest_reply":"1790000007.000100","last_read":"1790000007.000100","reply_count":1,"subscribed":true}}]}`
 		}
 		return `{"ok":true,"has_more":true,"threads":[
-		 {"root_msg":{"channel":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","reply_count":4,"subscribed":true,"text":5}},
+		 {"root_msg":{"channel":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","last_read":"1790000008.000100","reply_count":4,"subscribed":true,"text":5}},
 		 {"root_msg":{"channel":"C2","thread_ts":"1600000002.000100","subscribed":true}}]}`
 	}})
 	code, out, errOut := runRead(t, srv, "thread", "list", "--since", "1790000005.000000")
 	wantOut(t, code, out, errOut, `{"threads":[`+
-		`{"channel_id":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","last_read":"","reply_count":4},`+
-		`{"channel_id":"C3","thread_ts":"1700000003.000100","latest_reply":"1790000007.000100","last_read":"","reply_count":1}],"has_more":false}`)
+		`{"channel_id":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","last_read":"1790000008.000100","reply_count":4},`+
+		`{"channel_id":"C3","thread_ts":"1700000003.000100","latest_reply":"1790000007.000100","last_read":"1790000007.000100","reply_count":1}],"has_more":false}`)
 }
 
 // TestThreadListFailsRatherThanDropAThread: a list that may be missing
@@ -1268,9 +1332,8 @@ func TestThreadListPageEndingWithoutLatestReply(t *testing.T) {
 func TestThreadListFailsRatherThanDropAThread(t *testing.T) {
 	const good = `{"root_msg":{"channel":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","subscribed":true}}`
 	for want, bad := range map[string]string{
-		"unreadable root_msg":          `{"root_msg":{"channel":5}}`,
-		"without a channel or ts":      `{"root_msg":null}`,
-		"threads are not newest first": `{"root_msg":{"channel":"C2","thread_ts":"1700000002.000100","latest_reply":"1790000009.000100","subscribed":true}}`,
+		"unreadable root_msg":     `{"root_msg":{"channel":5}}`,
+		"without a channel or ts": `{"root_msg":null}`,
 	} {
 		srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": readFixed(`{"ok":true,"has_more":false,"threads":[` + good + `,` + bad + `]}`)})
 		code, out, errOut := runRead(t, srv, "thread", "list")

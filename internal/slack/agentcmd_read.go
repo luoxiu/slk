@@ -172,16 +172,33 @@ func (c *Client) ListConversationsPage(ctx context.Context, limit int, cursor st
 	return resp.Channels, resp.Meta.NextCursor, nil
 }
 
+// ThreadSubscriptionList is what ReadThreadSubscriptions returns.
+type ThreadSubscriptionList struct {
+	Views []ThreadSubscriptionView // newest latest_reply first
+	// More is that limit left out some that pass isNew.
+	More bool
+	// Incomplete is that Slack may not have shown every thread the user
+	// has already read; see ReadThreadSubscriptions.
+	Incomplete bool
+}
+
 // ReadThreadSubscriptions returns the threads the user is subscribed to
-// (Slack's Threads view), newest latest_reply first, at most limit of
-// them, and whether there are more it left out. isNew, when not nil,
+// (Slack's Threads view), at most limit of them. isNew, when not nil,
 // keeps only the threads whose latest_reply passes it, which must be a
-// "newer than" test: reading stops at the first page that reaches one
-// that does not. Rate limits are waited out, page by page.
+// "newer than" test. Rate limits are waited out, page by page.
 //
-// Unlike ListThreadSubscriptions it never drops a thread quietly: an
-// item it cannot read, or a list that is not newest first (which
-// stopping early relies on), is an error.
+// Slack does not sort the view by time alone (measured 2026-12-24, 1020
+// threads): of the threads older than current_ts it lists every unread
+// one first, then the read ones, each newest first, 10 to a page at
+// most. So an unread thread says nothing about how far the reading got:
+// the last read thread of a page is the position, for the cursor and for
+// stopping. A page of unread threads only hides the read ones between
+// its last thread and the cursor, and no request shows those while that
+// many are unread; the list is then marked Incomplete. A page in any
+// other order is marked the same way: a caller retrying an error would
+// get that same page again.
+//
+// An item it cannot read is an error; ListThreadSubscriptions skips it.
 //
 // A thread that gets a reply while the pages are read jumps to the top,
 // past the pages already read. So after a pass of more than one page
@@ -193,7 +210,7 @@ func (c *Client) ListConversationsPage(ctx context.Context, limit int, cursor st
 // past where that pass stops, and is left out. Pages are not one
 // snapshot, so this cannot be closed here; a caller that must not miss
 // a thread lists again a little later.
-func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew func(latestReply string) bool) (views []ThreadSubscriptionView, more bool, err error) {
+func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew func(latestReply string) bool) (list ThreadSubscriptionList, err error) {
 	if isNew == nil {
 		isNew = func(string) bool { return true }
 	}
@@ -201,24 +218,24 @@ func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew f
 	found := map[key]ThreadSubscriptionView{} // as last seen
 	for top := ""; ; {
 		pages, cursor, start := 0, "", ""
-		passed := map[key]bool{} // by isNew, in this pass
+		passed := map[key]string{} // latest_reply of those that pass isNew, in this pass
 		for {
 			page, err := c.readThreadSubscriptionsPage(ctx, cursor)
 			if err != nil {
 				limited, waitErr := WaitOutRateLimit(ctx, AgentRateLimited(err))
 				if waitErr != nil {
-					return nil, false, waitErr
+					return ThreadSubscriptionList{}, waitErr
 				}
 				if limited {
 					continue
 				}
-				return nil, false, err
+				return ThreadSubscriptionList{}, err
 			}
 			pages++
 			if page.malformed != nil {
-				return nil, false, fmt.Errorf("subscriptions.thread.getView: unreadable root_msg: %w", page.malformed)
+				return ThreadSubscriptionList{}, fmt.Errorf("subscriptions.thread.getView: unreadable root_msg: %w", page.malformed)
 			}
-			last := cursor
+			unread, read := "", "" // latest_reply of the last one of each
 			for _, v := range page.items {
 				if v.Subscription.ThreadTS == "" {
 					// A root nobody replied to may carry only its ts.
@@ -226,16 +243,24 @@ func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew f
 				}
 				k := key{v.Subscription.ChannelID, v.Subscription.ThreadTS}
 				if k.channel == "" || k.thread == "" {
-					return nil, false, fmt.Errorf("subscriptions.thread.getView: root_msg without a channel or ts (channel=%q ts=%q)", k.channel, k.thread)
+					return ThreadSubscriptionList{}, fmt.Errorf("subscriptions.thread.getView: root_msg without a channel or ts (channel=%q ts=%q)", k.channel, k.thread)
 				}
-				if v.LatestReply != "" {
-					if last != "" && v.LatestReply > last {
-						return nil, false, fmt.Errorf("subscriptions.thread.getView: threads are not newest first (latest_reply %s after %s)", v.LatestReply, last)
+				// Only a real latest_reply is a position in the list.
+				if at := v.LatestReply; at != "" {
+					if cursor == "" {
+						start = max(start, at)
 					}
-					last = v.LatestReply
-					if start == "" {
-						start = last
+					last := &read
+					if v.Subscription.LastRead < at {
+						last = &unread
+						if read != "" { // unread after read
+							list.Incomplete = true
+						}
 					}
+					if *last != "" && at > *last {
+						list.Incomplete = true
+					}
+					*last = at
 				}
 				if !v.Subscription.Active {
 					delete(found, k)
@@ -243,21 +268,37 @@ func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew f
 				}
 				found[k] = v
 				if isNew(v.LatestReply) {
-					passed[k] = true
+					passed[k] = v.LatestReply
 				}
 			}
-			if len(passed) > limit {
-				more = true
+			if !page.hasMore {
 				break
 			}
-			// Only a real latest_reply is a position in the list.
-			if !page.hasMore || (last != "" && (last <= top || !isNew(last))) {
+			at := read
+			if at == "" {
+				at = unread
+				list.Incomplete = list.Incomplete || at != ""
+			} else {
+				// Everything down to at has been seen, so more than limit of
+				// those are enough; an older unread one is not among the newest.
+				n := 0
+				for _, reply := range passed {
+					if reply >= at {
+						n++
+					}
+				}
+				if n > limit {
+					list.More = true
+					break
+				}
+			}
+			if at != "" && (at <= top || !isNew(at)) {
 				break
 			}
-			if last == cursor {
-				return nil, false, fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q)", cursor)
+			if at == "" || cursor != "" && at >= cursor {
+				return ThreadSubscriptionList{}, fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q next=%q)", cursor, at)
 			}
-			cursor = last
+			cursor = at
 		}
 		if pages == 1 {
 			break
@@ -266,20 +307,20 @@ func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew f
 	}
 	for _, v := range found {
 		if isNew(v.LatestReply) {
-			views = append(views, v)
+			list.Views = append(list.Views, v)
 		}
 	}
-	sort.Slice(views, func(i, j int) bool {
-		a, b := views[i], views[j]
+	sort.Slice(list.Views, func(i, j int) bool {
+		a, b := list.Views[i], list.Views[j]
 		if a.LatestReply != b.LatestReply {
 			return a.LatestReply > b.LatestReply
 		}
 		return a.Subscription.ThreadTS > b.Subscription.ThreadTS
 	})
-	if len(views) > limit {
-		return views[:limit], true, nil
+	if len(list.Views) > limit {
+		list.Views, list.More = list.Views[:limit], true
 	}
-	return views, more, nil
+	return list, nil
 }
 
 // AgentUserProfile is GetUserProfileContext for the agent commands: a

@@ -495,15 +495,16 @@ func runAgentThreadList(ctx context.Context, env *agentEnv, args []string) error
 			return latestReply != "" && agentTSLess(*since, latestReply)
 		}
 	}
-	views, more, err := client.ReadThreadSubscriptions(ctx, min(*limit, agentThreadListMax), isNew)
+	list, err := client.ReadThreadSubscriptions(ctx, min(*limit, agentThreadListMax), isNew)
 	if err != nil {
 		return err
 	}
 	out := struct {
-		Threads []agentThreadEntry `json:"threads"`
-		HasMore bool               `json:"has_more"`
-	}{Threads: make([]agentThreadEntry, 0, len(views)), HasMore: more}
-	for _, v := range views {
+		Threads    []agentThreadEntry `json:"threads"`
+		HasMore    bool               `json:"has_more"`
+		Incomplete bool               `json:"incomplete,omitempty"`
+	}{Threads: make([]agentThreadEntry, 0, len(list.Views)), HasMore: list.More, Incomplete: list.Incomplete}
+	for _, v := range list.Views {
 		out.Threads = append(out.Threads, agentThreadEntry{
 			ChannelID:   v.Subscription.ChannelID,
 			ThreadTS:    v.Subscription.ThreadTS,
