@@ -50,7 +50,7 @@ git diff --stat upstream/main HEAD
 | `cmd/slk/agentcmd*.go`、`internal/slack/agentcmd*.go` | agent 命令，全是 fork 自己的文件，上游不碰 |
 | `scripts/agent-release.sh`、`scripts/agent-smoke.sh` | 打 agent 版本的包、拿真 Slack 比新旧两版，见「发版」「怎么验」 |
 | `cmd/slk/main.go` | 3 处插入，见下面第 1 条 |
-| `internal/slack/client.go` | 读循环记断线原因、订阅 thread 的翻页拆成 `walkThreadSubscriptions`，见第 8 条 |
+| `internal/slack/client.go` | 读循环记断线原因、订阅 thread 的一页拆成 `readThreadSubscriptionsPage`、429 多存一个 `advised`，见第 8 条 |
 | `internal/slack/drafts.go` | `listDrafts` 多一个 `activeOnly` 参数，见第 3 条 |
 | `internal/slack/mrkdwn/cjk_url.go`、`cjk_url_test.go`，`parser.go` 里 3 行 | 中文旁边的 URL，见第 4 条 |
 | `internal/slack/mrkdwn/convert_test.go`、`internal/ui/messages/blockkit/richtext_mrkdwn_user_test.go` | 改了上游 3 个测试用例的期望，见第 4 条 |
@@ -105,13 +105,15 @@ git diff --stat upstream/main HEAD
 
 7. `AGENTS.md`、`README.md`、CI、`.goreleaser.yaml`、`Makefile`：fork 不改，冲突一律取上游的。
 
-8. `internal/slack/client.go`。fork 改了两块，类型和说明文字的实现都在 `internal/slack/agentcmd_listen.go`、`agentcmd_read.go`：
+8. `internal/slack/client.go`。fork 改了三块，用它们的代码在 `internal/slack/agentcmd_listen.go`、`agentcmd_read.go`、`agentcmd_post.go`：
    - `StartWebSocket` 里记断线原因：`Client` 多一个 `wsTrace` 字段，建连接时 `newWSTrace()`，pong、ping 处理函数和读到消息的地方各调一次 `trace.frame()`，`ReadMessage` 报错的分支调一次 `trace.end(err)`。
      上游重写读循环就把这几行补回去：凡是续读超时的地方都要 `trace.frame()`。
-   - `ListThreadSubscriptions` 的翻页循环拆成 `walkThreadSubscriptions(ctx, 重试次数, visit)`，`slk thread list` 也用它；`ListThreadSubscriptions` 自己的行为没变（429 最多重试 3 次、1000 条封顶）。
-     `ThreadSubscriptionView` 多一个 `LatestReply`。上游改了翻页，改进这个函数里，不要给 agent 命令另抄一份。
+   - `ListThreadSubscriptions` 里请求和解析一页的部分拆成 `readThreadSubscriptionsPage`，`slk thread list`（`ReadThreadSubscriptions`）也用它。上游改了请求或解析，改进这个函数里，不要给 agent 命令另抄一份。
+     翻页的循环两边各写各的，因为要求不一样：界面的照上游（429 最多重试 3 次、1000 条封顶、解析不了的跳过），agent 的宁可报错也不少给。
+     `ThreadSubscriptionView` 多了 `LatestReply`、`ReplyCount`。
+   - `postForm` 的 429 除了封顶 10 秒的 `retryAfter`，多存一个没封顶的 `advised`。agent 命令经 `asSlackRateLimited` 用 `advised`，界面照旧用 `retryAfter`。
 
-   验：`go test ./internal/slack -run 'WebSocketEndReason|ListThreadSubscriptions'`、`go test ./cmd/slk -run 'ThreadList|Listen'`。
+   验：`go test ./internal/slack -run 'WebSocketEndReason|ThreadSubscriptions|AgentRateLimit'`、`go test ./cmd/slk -run 'ThreadList|Listen'`。
 
 ## 怎么验
 

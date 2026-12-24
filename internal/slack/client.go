@@ -1886,6 +1886,9 @@ func (c *Client) ShouldReload(ctx context.Context) (string, error) {
 type rateLimitError struct {
 	method     string
 	retryAfter time.Duration
+	// advised is Slack's own Retry-After, which retryAfter caps at 10s;
+	// 0 when it gave none. The agent commands wait this long.
+	advised time.Duration
 }
 
 func (e *rateLimitError) Error() string {
@@ -1935,6 +1938,7 @@ func (c *Client) postForm(ctx context.Context, method string, form url.Values) (
 		return nil, &rateLimitError{
 			method:     method,
 			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), 5*time.Second),
+			advised:    advisedRetryAfter(resp.Header.Get("Retry-After")),
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -2072,6 +2076,9 @@ type ThreadSubscriptionView struct {
 	// LatestReply is root_msg.latest_reply, the Threads view's sort
 	// key; "" when the thread has no replies.
 	LatestReply string
+	// ReplyCount is root_msg.reply_count, there even when RootMessage
+	// could not be decoded.
+	ReplyCount int
 }
 
 // listThreadSubscriptionsResponse decodes one page of
@@ -2101,7 +2108,8 @@ type slackThreadRootMsg struct {
 	Subscribed bool   `json:"subscribed"`
 	// LatestReply is the sort key of the Threads view and therefore
 	// the pagination cursor; see ListThreadSubscriptions.
-	LatestReply string `json:"latest_reply"`
+	LatestReply string  `json:"latest_reply"`
+	ReplyCount  flexInt `json:"reply_count"`
 }
 
 // listThreadSubscriptionsHardCap bounds how many subscriptions
@@ -2144,103 +2152,114 @@ const listThreadSubscriptionsMaxRateLimitRetries = 3
 
 func (c *Client) ListThreadSubscriptions(ctx context.Context) ([]ThreadSubscriptionView, error) {
 	var all []ThreadSubscriptionView
-	err := c.walkThreadSubscriptions(ctx, listThreadSubscriptionsMaxRateLimitRetries, func(page []ThreadSubscriptionView, _ string) bool {
-		all = append(all, page...)
-		if len(all) >= listThreadSubscriptionsHardCap {
-			debuglog.Backfill("ListThreadSubscriptions: hit hard cap %d, stopping", listThreadSubscriptionsHardCap)
-			all = all[:listThreadSubscriptionsHardCap]
-			return false
-		}
-		return true
-	})
-	if err != nil {
-		return nil, err
-	}
-	return all, nil
-}
-
-// walkThreadSubscriptions is ListThreadSubscriptions' paging: it hands
-// visit each page's subscribed threads in Slack's order (newest
-// latest_reply first) and oldest, the position of the page's last item,
-// until Slack has no more pages or visit returns false. A 429 is waited
-// out and the same page asked for again, at most maxRateLimitRetries
-// times in a row; a negative number means until ctx ends.
-func (c *Client) walkThreadSubscriptions(ctx context.Context, maxRateLimitRetries int, visit func(page []ThreadSubscriptionView, oldest string) bool) error {
 	currentTS := ""
 	rateLimitRetries := 0
 	for {
-		body, err := c.callListThreadSubscriptions(ctx, currentTS)
+		page, err := c.readThreadSubscriptionsPage(ctx, currentTS)
 		if err != nil {
 			var rl *rateLimitError
-			if errors.As(err, &rl) && (maxRateLimitRetries < 0 || rateLimitRetries < maxRateLimitRetries) {
+			if errors.As(err, &rl) && rateLimitRetries < listThreadSubscriptionsMaxRateLimitRetries {
 				rateLimitRetries++
 				// Retry the SAME page: currentTS deliberately does
 				// not advance.
 				select {
 				case <-ctx.Done():
-					return ctx.Err()
+					return nil, ctx.Err()
 				case <-time.After(rl.retryAfter):
 				}
 				continue
 			}
-			return err
+			return nil, err
 		}
 		rateLimitRetries = 0
-		var resp listThreadSubscriptionsResponse
-		if err := json.Unmarshal(body, &resp); err != nil {
-			return fmt.Errorf("parsing subscriptions.thread.getView: %w (body=%s)", err, truncateForLog(body))
-		}
-		if !resp.OK {
-			return fmt.Errorf("subscriptions.thread.getView: %s (body=%s)", resp.Error, truncateForLog(body))
-		}
 		nextTS := ""
-		var page []ThreadSubscriptionView
-		for _, item := range resp.Threads {
-			var sm slackThreadRootMsg
-			if err := json.Unmarshal(item.RootMsg, &sm); err != nil {
-				// Skip malformed items but keep paginating.
-				debuglog.Backfill("ListThreadSubscriptions: skipping malformed root_msg: %v", err)
-				continue
-			}
+		for _, v := range page.items {
 			// Cursor from every item, subscribed or not: it is a
 			// position in the server's ordering, not a filter result.
-			nextTS = sm.LatestReply
+			nextTS = v.LatestReply
 			if nextTS == "" {
-				nextTS = sm.ThreadTS
+				nextTS = v.Subscription.ThreadTS
 			}
-			if !sm.Subscribed {
+			if !v.Subscription.Active {
 				continue
 			}
-			var raw slack.Message
-			if err := json.Unmarshal(item.RootMsg, &raw); err != nil {
-				// Couldn't decode the rich message; skip so we don't
-				// corrupt the messages cache, but the subscription row
-				// is still useful — fall back to a synthetic empty
-				// slack.Message so the caller can still record the row.
-				debuglog.Backfill("ListThreadSubscriptions: root_msg slack.Message decode err=%v; subscription kept without RootMessage", err)
-				raw = slack.Message{}
+			all = append(all, v)
+			if len(all) >= listThreadSubscriptionsHardCap {
+				debuglog.Backfill("ListThreadSubscriptions: hit hard cap %d, stopping", listThreadSubscriptionsHardCap)
+				return all, nil
 			}
-			page = append(page, ThreadSubscriptionView{
-				Subscription: ThreadSubscription{
-					ChannelID: sm.Channel,
-					ThreadTS:  sm.ThreadTS,
-					LastRead:  sm.LastRead,
-					Active:    sm.Subscribed,
-				},
-				RootMessage: raw,
-				LatestReply: sm.LatestReply,
-			})
 		}
-		if !visit(page, nextTS) || !resp.HasMore {
-			return nil
+		if !page.hasMore {
+			break
 		}
 		// Slack ts are fixed-width "secs.micros", so string order is
 		// time order.
 		if nextTS == "" || (currentTS != "" && nextTS >= currentTS) {
-			return fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q next=%q)", currentTS, nextTS)
+			return nil, fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q next=%q)", currentTS, nextTS)
 		}
 		currentTS = nextTS
 	}
+	return all, nil
+}
+
+// threadSubscriptionsPage is one page of subscriptions.thread.getView:
+// every item in Slack's order, unsubscribed ones (Subscription.Active
+// false) included. malformed is the first item left out because its
+// root_msg could not be decoded, nil when none was.
+type threadSubscriptionsPage struct {
+	items     []ThreadSubscriptionView
+	hasMore   bool
+	malformed error
+}
+
+// readThreadSubscriptionsPage fetches and decodes one page, for
+// ListThreadSubscriptions and ReadThreadSubscriptions (agentcmd_read.go).
+// A 429 is a *rateLimitError.
+func (c *Client) readThreadSubscriptionsPage(ctx context.Context, currentTS string) (threadSubscriptionsPage, error) {
+	body, err := c.callListThreadSubscriptions(ctx, currentTS)
+	if err != nil {
+		return threadSubscriptionsPage{}, err
+	}
+	var resp listThreadSubscriptionsResponse
+	if err := json.Unmarshal(body, &resp); err != nil {
+		return threadSubscriptionsPage{}, fmt.Errorf("parsing subscriptions.thread.getView: %w (body=%s)", err, truncateForLog(body))
+	}
+	if !resp.OK {
+		return threadSubscriptionsPage{}, fmt.Errorf("subscriptions.thread.getView: %s (body=%s)", resp.Error, truncateForLog(body))
+	}
+	page := threadSubscriptionsPage{hasMore: resp.HasMore}
+	for _, item := range resp.Threads {
+		var sm slackThreadRootMsg
+		if err := json.Unmarshal(item.RootMsg, &sm); err != nil {
+			// Skip malformed items but keep paginating.
+			debuglog.Backfill("ListThreadSubscriptions: skipping malformed root_msg: %v", err)
+			if page.malformed == nil {
+				page.malformed = err
+			}
+			continue
+		}
+		var raw slack.Message
+		if err := json.Unmarshal(item.RootMsg, &raw); err != nil {
+			// Couldn't decode the rich message; skip so we don't
+			// corrupt the messages cache, but the subscription row
+			// is still useful — fall back to a synthetic empty
+			// slack.Message so the caller can still record the row.
+			debuglog.Backfill("ListThreadSubscriptions: root_msg slack.Message decode err=%v; subscription kept without RootMessage", err)
+			raw = slack.Message{}
+		}
+		page.items = append(page.items, ThreadSubscriptionView{
+			Subscription: ThreadSubscription{
+				ChannelID: sm.Channel,
+				ThreadTS:  sm.ThreadTS,
+				LastRead:  sm.LastRead,
+				Active:    sm.Subscribed,
+			},
+			RootMessage: raw,
+			LatestReply: sm.LatestReply,
+			ReplyCount:  int(sm.ReplyCount),
+		})
+	}
+	return page, nil
 }
 
 func (c *Client) callListThreadSubscriptions(ctx context.Context, currentTS string) ([]byte, error) {

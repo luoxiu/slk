@@ -219,7 +219,7 @@ func resolveAgentUsers(ctx context.Context, stderr io.Writer, client *slackclien
 			defer wg.Done()
 			defer func() { <-sem }()
 			p, err := agentRetryRateLimit(ctx, func() (*slackclient.UserProfile, error) {
-				return client.GetUserProfileContext(ctx, id)
+				return client.AgentUserProfile(ctx, id)
 			})
 			mu.Lock()
 			defer mu.Unlock()

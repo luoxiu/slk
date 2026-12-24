@@ -1154,7 +1154,8 @@ func threadsViewReply(i int) string { return fmt.Sprintf("%d.000100", 1790009999
 
 // TestThreadList: --since is exclusive and stops the paging at the first
 // page that reaches it, and has_more is true exactly when --limit or the
-// 1000 cap left out a thread --since lets through.
+// 1000 cap left out a thread --since lets through. Reading more than one
+// page costs one more request, the second look at the top.
 func TestThreadList(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -1164,13 +1165,13 @@ func TestThreadList(t *testing.T) {
 		wantMore bool
 		wantReqs int
 	}{
-		{"all", 25, nil, 25, false, 3},
-		{"since inside the second page", 25, []string{"--since", threadsViewReply(12)}, 12, false, 2},
-		{"since older than everything", 25, []string{"--since", "1600000000"}, 25, false, 3},
+		{"all", 25, nil, 25, false, 4},
+		{"since inside the second page", 25, []string{"--since", threadsViewReply(12)}, 12, false, 3},
+		{"since older than everything", 25, []string{"--since", "1600000000"}, 25, false, 4},
 		{"nothing new", 25, []string{"--since", threadsViewReply(0)}, 0, false, 1},
 		{"limit cuts before since", 25, []string{"--since", threadsViewReply(12), "--limit", "5"}, 5, true, 1},
-		{"limit exactly reaches since", 25, []string{"--since", threadsViewReply(10), "--limit", "10"}, 10, false, 2},
-		{"hard cap", 1001, []string{"--limit", "5000"}, 1000, true, 101},
+		{"limit exactly reaches since", 25, []string{"--since", threadsViewReply(10), "--limit", "10"}, 10, false, 3},
+		{"hard cap", 1001, []string{"--limit", "5000"}, 1000, true, 102},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -1213,6 +1214,70 @@ func TestThreadListShape(t *testing.T) {
 	wantOut(t, code, out, errOut, `{"threads":[],"has_more":false}`)
 }
 
+// TestThreadListKeepsThreadsThatMoveWhilePaging: thread 15, on page two,
+// gets a reply after page one was read, so neither page shows it.
+func TestThreadListKeepsThreadsThatMoveWhilePaging(t *testing.T) {
+	const newReply = "1790020000.000100"
+	before := threadsView(25, 10)
+	var n atomic.Int32
+	srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": func(form url.Values) string {
+		body := before(form)
+		if n.Add(1) == 1 {
+			return body
+		}
+		moved := `{"root_msg":{"channel":"C15","ts":"1700000000.000100","thread_ts":"1700000000.000100","latest_reply":"` + threadsViewReply(15) + `","last_read":"1700000000.000200","reply_count":3,"subscribed":true}}`
+		if form.Get("current_ts") == "" {
+			return strings.Replace(body, `"threads":[`, `"threads":[`+strings.Replace(moved, threadsViewReply(15), newReply, 1)+",", 1)
+		}
+		return strings.Replace(body, ","+moved, "", 1)
+	}})
+	code, out, errOut := runRead(t, srv, "thread", "list", "--since", threadsViewReply(18))
+	if code != 0 {
+		t.Fatalf("exit %d: %s", code, errOut)
+	}
+	if n := strings.Count(out, `"channel_id":`); n != 18 || strings.Count(out, `"channel_id":"C15"`) != 1 {
+		t.Errorf("%d threads, want 18 with C15 once: %s", n, out)
+	}
+	if !strings.HasPrefix(out, `{"threads":[{"channel_id":"C15","thread_ts":"1700000000.000100","latest_reply":"`+newReply+`"`) {
+		t.Errorf("the thread with the newest reply is not first: %s", out)
+	}
+}
+
+// TestThreadListPageEndingWithoutLatestReply: a page's last thread with
+// no latest_reply does not stand for a position, so it neither ends the
+// reading nor becomes the cursor. The first thread's text is not a
+// string, which slack-go refuses; its reply_count is still there.
+func TestThreadListPageEndingWithoutLatestReply(t *testing.T) {
+	srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": func(form url.Values) string {
+		if form.Get("current_ts") == "1790000008.000100" {
+			return `{"ok":true,"has_more":false,"threads":[
+			 {"root_msg":{"channel":"C3","thread_ts":"1700000003.000100","latest_reply":"1790000007.000100","reply_count":1,"subscribed":true}}]}`
+		}
+		return `{"ok":true,"has_more":true,"threads":[
+		 {"root_msg":{"channel":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","reply_count":4,"subscribed":true,"text":5}},
+		 {"root_msg":{"channel":"C2","thread_ts":"1600000002.000100","subscribed":true}}]}`
+	}})
+	code, out, errOut := runRead(t, srv, "thread", "list", "--since", "1790000005.000000")
+	wantOut(t, code, out, errOut, `{"threads":[`+
+		`{"channel_id":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","last_read":"","reply_count":4},`+
+		`{"channel_id":"C3","thread_ts":"1700000003.000100","latest_reply":"1790000007.000100","last_read":"","reply_count":1}],"has_more":false}`)
+}
+
+// TestThreadListFailsRatherThanDropAThread: a list that may be missing
+// threads is an error, not a shorter list.
+func TestThreadListFailsRatherThanDropAThread(t *testing.T) {
+	const good = `{"root_msg":{"channel":"C1","thread_ts":"1700000001.000100","latest_reply":"1790000008.000100","subscribed":true}}`
+	for want, bad := range map[string]string{
+		"unreadable root_msg":          `{"root_msg":{"channel":5}}`,
+		"without a channel or ts":      `{"root_msg":null}`,
+		"threads are not newest first": `{"root_msg":{"channel":"C2","thread_ts":"1700000002.000100","latest_reply":"1790000009.000100","subscribed":true}}`,
+	} {
+		srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": readFixed(`{"ok":true,"has_more":false,"threads":[` + good + `,` + bad + `]}`)})
+		code, out, errOut := runRead(t, srv, "thread", "list")
+		wantFail(t, code, out, errOut, 1, want)
+	}
+}
+
 // ---------------------------------------------------------------------
 // rate limits
 // ---------------------------------------------------------------------
@@ -1245,7 +1310,7 @@ func TestReadsWaitOutRateLimit(t *testing.T) {
 		{"channel list", "/api/users.conversations", "cursor", onceLimited(`{"ok":true,"channels":[]}`),
 			[]string{"channel", "list", "--cursor", "P7"}, []string{"P7", "P7"}},
 		{"thread list, mid-paging", "/api/subscriptions.thread.getView", "current_ts", secondLimited(threadsView(15, 10)),
-			[]string{"thread", "list"}, []string{"", threadsViewReply(9), threadsViewReply(9)}},
+			[]string{"thread", "list"}, []string{"", threadsViewReply(9), threadsViewReply(9), ""}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

@@ -317,7 +317,7 @@ func describeAgentUnread(ctx context.Context, client *slackclient.Client, lim ch
 	}
 	if info.IsIM && name == "" && info.User != "" {
 		p, err := agentLimited(ctx, lim, func() (*slackclient.UserProfile, error) {
-			return client.GetUserProfileContext(ctx, info.User)
+			return client.AgentUserProfile(ctx, info.User)
 		})
 		switch {
 		case err == nil:
@@ -509,7 +509,7 @@ func runAgentThreadList(ctx context.Context, env *agentEnv, args []string) error
 			ThreadTS:    v.Subscription.ThreadTS,
 			LatestReply: v.LatestReply,
 			LastRead:    v.Subscription.LastRead,
-			ReplyCount:  v.RootMessage.ReplyCount,
+			ReplyCount:  v.ReplyCount,
 		})
 	}
 	return env.writeJSON(out)

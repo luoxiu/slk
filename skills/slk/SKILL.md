@@ -169,6 +169,7 @@ slk message scheduled list
   `--after`、`--before` 照 Slack 搜索的 `after:`、`before:`，都不含当天：要今天和昨天的，`--after` 写前天的日期。
 - `thread list`：`{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧。
   `--since` 不含等于它的，翻到它就停，断得不久的话一次请求就够。最多 1000 个；`has_more` 为真是被 `--limit` 或 1000 截断了、还有符合的没给全。
+  读到看不懂的数据会报错、退出码 1，不会悄悄少给。
 - `channel list`：`{"channels": [{"id","name","is_channel","is_group","is_im","is_mpim","is_private","is_ext_shared","is_pending_ext_shared","user"}], "next_cursor": "…"}`。私信的 `user` 是对方的 ID，没有下一页时 `next_cursor` 是空字符串。
   `is_ext_shared` 是跟公司外的人共用的频道（Slack Connect），`is_pending_ext_shared` 是共用还在等批准。Slack 没给时不输出这一格（私信常这样），没有就是不知道，别当成 false。
 - `user get`：`{"id","name","real_name","display_name","email","is_bot","deleted","is_restricted","is_ultra_restricted","is_stranger","tz","image_72"}`。
@@ -290,7 +291,7 @@ sleep 60; kill $pid          # SIGTERM，退出码 0
 - `{"type":"hello","team_id","user_id"}`：连上了，包括每次重连。
 - `{"type":"disconnected","error"}`：一次连接结束（断线、没连上都算），之后会自己重连，退避从 1 秒涨到 30 秒。
   连上过又断的，`error` 是 `connection lost: <原因>; last frame <N>s ago`，比如 `connection lost: connection reset; last frame 12s ago`；N 是断的时候离最后一帧多少秒。
-  原因：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping 也算帧）是「timed out waiting for a frame」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
+  原因：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping 也算帧）是「timed out waiting for a frame」，系统自己判定超时（发出去的数据或保活一直没人应答）是「connection timed out by the system (ETIMEDOUT)」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
   还没等到 `hello` 就断的，开头换成 `connection closed before hello`，后面一样。
 - `{"type":"message", …消息对象…, "changed": false, "mentions_me": true}`：新消息；`changed` 为真是有人改了一条消息。`mentions_me` 是这条点了当前用户的名。
 - `{"type":"message_deleted","channel_id","ts"}`

@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net"
+	"strings"
 	"syscall"
 	"time"
 
@@ -92,6 +93,11 @@ func wsEndCause(err error) string {
 		return "EOF without a close frame"
 	case errors.Is(err, syscall.ECONNRESET):
 		return "connection reset"
+	// gorilla/websocket flattens a timeout to its text, so the system's
+	// own (sent data or keepalives nobody acknowledged) is told from the
+	// read deadline by that.
+	case errors.Is(err, syscall.ETIMEDOUT), strings.HasSuffix(err.Error(), syscall.ETIMEDOUT.Error()):
+		return "connection timed out by the system (ETIMEDOUT)"
 	case errors.As(err, &netErr) && netErr.Timeout():
 		return "timed out waiting for a frame"
 	case errors.As(err, &opErr):

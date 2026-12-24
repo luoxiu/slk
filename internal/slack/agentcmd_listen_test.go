@@ -8,7 +8,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 
@@ -144,5 +146,48 @@ func TestWebSocketEndReason(t *testing.T) {
 				t.Errorf("reason %q, want %q", reason, tc.want)
 			}
 		})
+	}
+}
+
+// etimedoutConn fails every read, once fail is closed, as a socket whose
+// system gave up on it.
+type etimedoutConn struct {
+	net.Conn
+	fail chan struct{}
+}
+
+func (c etimedoutConn) Read(b []byte) (int, error) {
+	select {
+	case <-c.fail:
+		return 0, &net.OpError{Op: "read", Net: "tcp", Source: c.LocalAddr(), Addr: c.RemoteAddr(), Err: os.NewSyscallError("read", syscall.ETIMEDOUT)}
+	default:
+		return c.Conn.Read(b)
+	}
+}
+
+// TestWebSocketEndReasonSystemTimeout: the system's ETIMEDOUT is not the
+// read deadline, though both are timeouts to gorilla/websocket.
+func TestWebSocketEndReasonSystemTimeout(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if conn, err := (&websocket.Upgrader{}).Upgrade(w, r, nil); err == nil {
+			defer conn.Close()
+			_, _, _ = conn.ReadMessage()
+		}
+	}))
+	defer srv.Close()
+	fail := make(chan struct{})
+	dialer := websocket.Dialer{NetDial: func(network, addr string) (net.Conn, error) {
+		conn, err := net.Dial(network, addr)
+		return etimedoutConn{conn, fail}, err
+	}}
+	conn, _, err := dialer.Dial("ws"+strings.TrimPrefix(srv.URL, "http"), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	close(fail)
+	_, _, err = conn.ReadMessage()
+	if got, want := wsEndCause(err), "connection timed out by the system (ETIMEDOUT)"; got != want {
+		t.Errorf("wsEndCause(%v) = %q, want %q", err, got, want)
 	}
 }

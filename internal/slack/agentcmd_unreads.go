@@ -47,7 +47,7 @@ func (c *Client) AgentUnreadCounts(ctx context.Context) ([]AgentUnreadEntry, Age
 	if err != nil {
 		var rl *rateLimitError
 		if errors.As(err, &rl) {
-			return nil, AgentThreadUnreads{}, fmt.Errorf("client.counts: %w", &slack.RateLimitedError{RetryAfter: rl.retryAfter})
+			return nil, AgentThreadUnreads{}, fmt.Errorf("client.counts: %w", asSlackRateLimited(rl))
 		}
 		return nil, AgentThreadUnreads{}, fmt.Errorf("client.counts: %w", err)
 	}

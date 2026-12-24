@@ -28,7 +28,7 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
   调用方只看退出码和 stderr 里的错误码字符串，不解析别的。
 - 参数可以写在位置参数前面或后面（`message list C123 --limit 5` 和 `message list --limit 5 C123` 一样）。`--` 之后全是位置参数，用来传以 `-` 开头的正文或 emoji 名。
   Go 的 `flag` 碰到第一个位置参数就停，所以要有一个公共的解析函数，所有命令都用它。
-- 读命令撞上 429 就等 `Retry-After` 说的秒数再试同一页，已经翻过的页不重读，等的时候 ctx 取消就停（`agentRetryRateLimit`、`WaitOutRateLimit`）。
+- 读命令撞上 429 就等满 `Retry-After` 说的秒数再试同一页（不封顶；没说或者是 0 等 30 秒），已经翻过的页不重读，等的时候 ctx 取消就停（`agentRetryRateLimit`、`WaitOutRateLimit`）。
 - 不打印 token、cookie，日志和报错里也不打。
 - `--workspace <slug|team id|名字>` 选 workspace，复用 `selectExportToken` 的规则，默认取环境变量 `SLK_WORKSPACE`。
   都没写时：目标是消息链接，按链接的域名选；再不行用 `config.toml` 里 `[general] default_workspace`（TUI 开场选哪个也看它）；只存了一个 workspace 时用那一个。
@@ -137,9 +137,11 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 
 ### `slk thread list [--since TS] [--limit N]`
 
-- 用户订阅的 thread，走 `subscriptions.thread.getView`，翻页和界面共用 `internal/slack/client.go` 的 `walkThreadSubscriptions`。
-- 输出 `{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧（Slack 给的顺序）。没有回复的 thread `latest_reply` 是空字符串。
-- `--since` 只留 `latest_reply` 严格大于它的，翻到最后一项不大于它的那一页就停。
+- 用户订阅的 thread，走 `subscriptions.thread.getView`，请求和解析一页跟界面共用 `internal/slack/client.go` 的 `readThreadSubscriptionsPage`，翻页在 `ReadThreadSubscriptions`。
+- 输出 `{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧。没有回复的 thread `latest_reply` 是空字符串。
+- `--since` 只留 `latest_reply` 严格大于它的，翻到有不大于它的那一页就停。没有 `latest_reply` 的 thread 不算位置，不拿来判断停不停，也不当游标。
+- 翻页途中来了新回复的 thread 会排到最前，后面的页就看不到它。所以翻了不止一页时，再从第一页读到这一遍开始时最新的那个 `latest_reply` 为止，直到有一遍只用一页（一页是同一时刻的），同一个 thread 以后读到的为准。
+- 宁可报错也不少给：有一条解析不了、缺频道或 ts，或者顺序不是从新到旧，就退出码 1。界面那边照旧跳过。
 - `--limit` 默认和上限都是 1000。`has_more` 为真当且仅当还有符合 `--since` 的没给出来：多读一项来判断，正好读完不算。
 
 ### `slk channel list [--limit N] [--cursor C]`
@@ -270,7 +272,7 @@ websocket 的 URL 在查询串里带着 token，gorilla/websocket 解析不了�
 已知限制：握手被拒（HTTP 401/403）时 `StartWebSocket` 把响应丢了，看不到状态码，只能靠上面那次 `auth.test` 判断。
 
 连上之后断的，`error` 是「connection lost: <原因>; last frame <N>s ago」，没等到 `hello` 的开头换成「connection closed before hello」。
-读循环把错误和最后一帧的时间记进 `wsTrace`，`Client.WebSocketEndReason` 归成几类：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping 也算帧）是「timed out waiting for a frame」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
+读循环把错误和最后一帧的时间记进 `wsTrace`，`Client.WebSocketEndReason` 归成几类：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping 也算帧）是「timed out waiting for a frame」，系统自己判定超时（发出去的数据或保活一直没人应答）是「connection timed out by the system (ETIMEDOUT)」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
 网络错误的原文带两头的 IP 和端口，所以只取分类或最里层那句；关闭帧里对方写的文字也不带。
 
 给调用方：在 `disconnected` 之后的那个 `hello` 上补一次轮询，不要在 `disconnected` 那一刻补，那时多半还断着网，补了也白补。断着的时候 `disconnected` 最多每 30 秒出一行。
