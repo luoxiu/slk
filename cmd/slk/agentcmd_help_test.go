@@ -18,7 +18,7 @@ func TestRefuseTUIPointsAtTheAgentCommands(t *testing.T) {
 		refused     bool
 	}{
 		{"unknown word, no terminal", []string{"send", "--help"}, false, true},
-		{"unknown word in a terminal", []string{"thread"}, true, true},
+		{"unknown word in a terminal", []string{"threads"}, true, true},
 		{"bare slk without a terminal", nil, false, true},
 		{"bare slk in a terminal starts the TUI", nil, true, false},
 		{"an unknown flag in a terminal starts the TUI as before", []string{"--whatever"}, true, false},

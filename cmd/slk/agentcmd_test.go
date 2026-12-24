@@ -517,7 +517,7 @@ func TestEncodeAgentMessageMinimalKeepsOnlyTSAuthorContent(t *testing.T) {
 
 const fullMessageFixture = `{
 	"type":"message","subtype":"bot_message",
-	"ts":"1700000050.000400","thread_ts":"1700000000.000100","reply_count":3,
+	"ts":"1700000050.000400","thread_ts":"1700000000.000100","reply_count":3,"latest_reply":"1700000070.000500",
 	"user":"U1","bot_id":"B1","username":"deploy-bot",
 	"text":"deployed <@U2> & <https://x.example|x>",
 	"edited":{"user":"U1","ts":"1700000060.000000"},
@@ -531,7 +531,7 @@ func TestEncodeAgentMessageAllFields(t *testing.T) {
 	opts.IncludeReactions = true
 	opts.Permalink = "https://acme.slack.com/archives/C1/p1700000050000400?thread_ts=1700000000.000100&cid=C1"
 	got := marshalAgentMessage(t, encodeAgentMessage(m, "C1", opts))
-	want := `{"ts":"1700000050.000400","thread_ts":"1700000000.000100","reply_count":3,"channel_id":"C1",` +
+	want := `{"ts":"1700000050.000400","thread_ts":"1700000000.000100","reply_count":3,"latest_reply":"1700000070.000500","channel_id":"C1",` +
 		`"author":{"user_id":"U1","bot_id":"B1","username":"deploy-bot"},` +
 		`"content":"deployed @U2 & [x](https://x.example)","subtype":"bot_message","edited":true,` +
 		`"files":[{"id":"F1","name":"a.png","title":"A","mimetype":"image/png"}],` +

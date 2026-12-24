@@ -6,8 +6,8 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
-	"time"
 
 	"github.com/slack-go/slack"
 )
@@ -25,6 +25,8 @@ const agentRepliesPageSize = 200
 // latest (either may be empty; both bounds are excluded unless
 // inclusive), newest first, at most limit of them (Slack caps one page
 // at 999). With no oldest it is the newest limit messages before latest.
+// It is one request; a rate limit fails with a *slack.RateLimitedError,
+// so WaitOutRateLimit can wait it out.
 func (c *Client) ReadHistory(ctx context.Context, channelID, oldest, latest string, inclusive bool, limit int) ([]slack.Message, error) {
 	if limit <= 0 || limit > 999 {
 		limit = 999
@@ -47,7 +49,8 @@ func (c *Client) ReadHistory(ctx context.Context, channelID, oldest, latest stri
 // or max messages are read. A thread that does not exist fails with
 // Slack's thread_not_found in the error text. Slack may repeat the
 // root at the top of every page; each ts is kept once and repeats do
-// not count toward max.
+// not count toward max. A rate limit is waited out here, page by page,
+// so the pages already read are not asked for again.
 func (c *Client) ReadThread(ctx context.Context, channelID, ts string, max int) ([]slack.Message, error) {
 	var all []slack.Message
 	seen := map[string]bool{}
@@ -66,6 +69,13 @@ func (c *Client) ReadThread(ctx context.Context, channelID, ts string, max int) 
 			Limit:     limit,
 		})
 		if err != nil {
+			limited, waitErr := WaitOutRateLimit(ctx, err)
+			if waitErr != nil {
+				return nil, waitErr
+			}
+			if limited {
+				continue
+			}
 			return nil, fmt.Errorf("getting thread replies: %w", err)
 		}
 		for _, m := range msgs {
@@ -133,7 +143,8 @@ type ConversationEntry struct {
 // is in (users.conversations: public and private channels, group DMs
 // and DMs, archived ones left out) and the cursor of the next page,
 // "" at the end. It decodes the response itself so a missing Slack
-// Connect flag stays missing.
+// Connect flag stays missing. A rate limit fails with a
+// *slack.RateLimitedError, so WaitOutRateLimit can wait it out.
 func (c *Client) ListConversationsPage(ctx context.Context, limit int, cursor string) ([]ConversationEntry, string, error) {
 	if limit <= 0 {
 		limit = 200
@@ -156,13 +167,130 @@ func (c *Client) ListConversationsPage(ctx context.Context, limit int, cursor st
 		} `json:"response_metadata"`
 	}
 	if err := c.agentPost(ctx, "users.conversations", form, &resp); err != nil {
-		var rl *slack.RateLimitedError
-		if errors.As(err, &rl) {
-			return nil, "", fmt.Errorf("listing conversations: rate limited, retry in %s", rl.RetryAfter.Round(time.Second))
-		}
 		return nil, "", fmt.Errorf("listing conversations: %w", err)
 	}
 	return resp.Channels, resp.Meta.NextCursor, nil
+}
+
+// ReadThreadSubscriptions returns the threads the user is subscribed to
+// (Slack's Threads view), newest latest_reply first, at most limit of
+// them, and whether there are more it left out. isNew, when not nil,
+// keeps only the threads whose latest_reply passes it, which must be a
+// "newer than" test: reading stops at the first page that reaches one
+// that does not. Rate limits are waited out, page by page.
+//
+// Unlike ListThreadSubscriptions it never drops a thread quietly: an
+// item it cannot read, or a list that is not newest first (which
+// stopping early relies on), is an error.
+//
+// A thread that gets a reply while the pages are read jumps to the top,
+// past the pages already read. So after a pass of more than one page
+// another one reads from the top down to where that pass started, until
+// a pass fits in one page, which Slack answers from one moment.
+//
+// Known gap: a thread whose new reply arrives while the pages are read
+// and is deleted again before the next pass goes back to its old place,
+// past where that pass stops, and is left out. Pages are not one
+// snapshot, so this cannot be closed here; a caller that must not miss
+// a thread lists again a little later.
+func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew func(latestReply string) bool) (views []ThreadSubscriptionView, more bool, err error) {
+	if isNew == nil {
+		isNew = func(string) bool { return true }
+	}
+	type key struct{ channel, thread string }
+	found := map[key]ThreadSubscriptionView{} // as last seen
+	for top := ""; ; {
+		pages, cursor, start := 0, "", ""
+		passed := map[key]bool{} // by isNew, in this pass
+		for {
+			page, err := c.readThreadSubscriptionsPage(ctx, cursor)
+			if err != nil {
+				limited, waitErr := WaitOutRateLimit(ctx, AgentRateLimited(err))
+				if waitErr != nil {
+					return nil, false, waitErr
+				}
+				if limited {
+					continue
+				}
+				return nil, false, err
+			}
+			pages++
+			if page.malformed != nil {
+				return nil, false, fmt.Errorf("subscriptions.thread.getView: unreadable root_msg: %w", page.malformed)
+			}
+			last := cursor
+			for _, v := range page.items {
+				if v.Subscription.ThreadTS == "" {
+					// A root nobody replied to may carry only its ts.
+					v.Subscription.ThreadTS = v.RootMessage.Timestamp
+				}
+				k := key{v.Subscription.ChannelID, v.Subscription.ThreadTS}
+				if k.channel == "" || k.thread == "" {
+					return nil, false, fmt.Errorf("subscriptions.thread.getView: root_msg without a channel or ts (channel=%q ts=%q)", k.channel, k.thread)
+				}
+				if v.LatestReply != "" {
+					if last != "" && v.LatestReply > last {
+						return nil, false, fmt.Errorf("subscriptions.thread.getView: threads are not newest first (latest_reply %s after %s)", v.LatestReply, last)
+					}
+					last = v.LatestReply
+					if start == "" {
+						start = last
+					}
+				}
+				if !v.Subscription.Active {
+					delete(found, k)
+					continue
+				}
+				found[k] = v
+				if isNew(v.LatestReply) {
+					passed[k] = true
+				}
+			}
+			if len(passed) > limit {
+				more = true
+				break
+			}
+			// Only a real latest_reply is a position in the list.
+			if !page.hasMore || (last != "" && (last <= top || !isNew(last))) {
+				break
+			}
+			if last == cursor {
+				return nil, false, fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q)", cursor)
+			}
+			cursor = last
+		}
+		if pages == 1 {
+			break
+		}
+		top = start
+	}
+	for _, v := range found {
+		if isNew(v.LatestReply) {
+			views = append(views, v)
+		}
+	}
+	sort.Slice(views, func(i, j int) bool {
+		a, b := views[i], views[j]
+		if a.LatestReply != b.LatestReply {
+			return a.LatestReply > b.LatestReply
+		}
+		return a.Subscription.ThreadTS > b.Subscription.ThreadTS
+	})
+	if len(views) > limit {
+		return views[:limit], true, nil
+	}
+	return views, more, nil
+}
+
+// AgentUserProfile is GetUserProfileContext for the agent commands: a
+// rate limit's *slack.RateLimitedError carries Slack's own Retry-After,
+// not the 10s cap the TUI waits.
+func (c *Client) AgentUserProfile(ctx context.Context, userID string) (*UserProfile, error) {
+	raw, err := c.postForm(ctx, "users.info", url.Values{"user": {userID}})
+	if err != nil {
+		return nil, AgentRateLimited(err)
+	}
+	return decodeUserProfile(raw)
 }
 
 // UserListEntry is one users.list member: the fields `slk user get`
@@ -220,7 +348,8 @@ type SearchHit struct {
 // SearchMessagesNewestFirst is a search.messages call sorted by
 // timestamp, newest first, instead of by relevance. query is passed
 // through as is, so modifiers (from:, after:, ...) work. It decodes the
-// response itself so bot_id survives.
+// response itself so bot_id survives. A rate limit fails with a
+// *slack.RateLimitedError, so WaitOutRateLimit can wait it out.
 func (c *Client) SearchMessagesNewestFirst(ctx context.Context, query string, count int) ([]SearchHit, error) {
 	form := url.Values{"query": {query}, "sort": {"timestamp"}}
 	if count > 0 {
@@ -230,7 +359,7 @@ func (c *Client) SearchMessagesNewestFirst(ctx context.Context, query string, co
 	if err != nil {
 		var rl *rateLimitError
 		if errors.As(err, &rl) {
-			return nil, fmt.Errorf("searching messages: %w", &slack.RateLimitedError{RetryAfter: rl.retryAfter})
+			return nil, fmt.Errorf("searching messages: %w", asSlackRateLimited(rl))
 		}
 		return nil, fmt.Errorf("searching messages: %w", err)
 	}

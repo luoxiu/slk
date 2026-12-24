@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/url"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/slack-go/slack"
@@ -110,6 +111,7 @@ func (c *Client) postMultipart(ctx context.Context, method string, fields []form
 		return nil, &rateLimitError{
 			method:     method,
 			retryAfter: parseRetryAfter(resp.Header.Get("Retry-After"), 5*time.Second),
+			advised:    advisedRetryAfter(resp.Header.Get("Retry-After")),
 		}
 	}
 	if resp.StatusCode < 200 || resp.StatusCode > 299 {
@@ -122,9 +124,22 @@ func (c *Client) postMultipart(ctx context.Context, method string, fields []form
 }
 
 // asSlackRateLimited is postForm's 429 as slack-go's error, the one
-// WaitOutRateLimit waits out.
+// WaitOutRateLimit waits out. It carries Slack's whole Retry-After:
+// the agent commands retry until they get an answer, and asking again
+// before the limit is over only keeps it going.
 func asSlackRateLimited(rl *rateLimitError) error {
-	return &slack.RateLimitedError{RetryAfter: rl.retryAfter}
+	return &slack.RateLimitedError{RetryAfter: rl.advised}
+}
+
+// advisedRetryAfter is a Retry-After header in full, unlike
+// parseRetryAfter; 0 when it is absent, zero or unreadable, for which
+// WaitOutRateLimit has its default.
+func advisedRetryAfter(h string) time.Duration {
+	secs, err := strconv.Atoi(strings.TrimSpace(h))
+	if err != nil || secs < 0 {
+		return 0
+	}
+	return time.Duration(secs) * time.Second
 }
 
 // flexInt is a JSON number field of these undocumented endpoints
