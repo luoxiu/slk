@@ -138,11 +138,13 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 ### `slk thread list [--since TS] [--limit N]`
 
 - 用户订阅的 thread，走 `subscriptions.thread.getView`，请求和解析一页跟界面共用 `internal/slack/client.go` 的 `readThreadSubscriptionsPage`，翻页在 `ReadThreadSubscriptions`。
-- 输出 `{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧。没有回复的 thread `latest_reply` 是空字符串。
-- `--since` 只留 `latest_reply` 严格大于它的，翻到有不大于它的那一页就停。没有 `latest_reply` 的 thread 不算位置，不拿来判断停不停，也不当游标。
+- 输出 `{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧（自己排的，Slack 给的不是这个顺序，见下一条）。没有回复的 thread `latest_reply` 是空字符串。
+- Slack 给的顺序（2026-12-24 在 1020 个 thread 上量的）：比 `current_ts` 旧的里面，没读的全排在前，读过的在后，两段各自从新到旧，一页最多 10 个（`limit` 写多大都一样）。所以没读的不能当位置，游标和停不停都看这一页最后一个读过的。
+- 一整页都是没读的时，比这一页最后一个新的读过的 thread 看不到，换什么参数都要不到，输出里多一个 `"incomplete": true`（平时没有这一格）。顺序和上面说的对不上时也标它，不报错：重试拿到的还是同一页。
+- `--since` 只留 `latest_reply` 严格大于它的，翻到读过的里面有不大于它的那一页就停。没有 `latest_reply` 的 thread 不算位置，不拿来判断停不停，也不当游标。
 - 翻页途中来了新回复的 thread 会排到最前，后面的页就看不到它。所以翻了不止一页时，再从第一页读到这一遍开始时最新的那个 `latest_reply` 为止，直到有一遍只用一页（一页是同一时刻的），同一个 thread 以后读到的为准。
   还剩一种漏法：翻页途中来的那条新回复，在补读之前又被删了，这个 thread 退回原来的位置，补读停在它前面。多页拿不到同一时刻的快照，这里去不干净；一个都不能漏的，过几分钟再列一次。
-- 宁可报错也不少给：有一条解析不了、缺频道或 ts，或者顺序不是从新到旧，就退出码 1。界面那边照旧跳过。
+- 宁可报错也不少给：有一条解析不了、缺频道或 ts，就退出码 1。界面那边照旧跳过。
 - `--limit` 默认和上限都是 1000。`has_more` 为真当且仅当还有符合 `--since` 的没给出来：多读一项来判断，正好读完不算。
 
 ### `slk channel list [--limit N] [--cursor C]`

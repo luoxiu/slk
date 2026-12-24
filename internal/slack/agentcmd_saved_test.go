@@ -149,7 +149,7 @@ func TestReadThreadSubscriptionsRetryAfterZero(t *testing.T) {
 	c := newTestClient(srv)
 	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
 	defer cancel()
-	if _, _, err := c.ReadThreadSubscriptions(ctx, 1, nil); !errors.Is(err, context.DeadlineExceeded) {
+	if _, err := c.ReadThreadSubscriptions(ctx, 1, nil); !errors.Is(err, context.DeadlineExceeded) {
 		t.Errorf("err = %v, want the context's", err)
 	}
 	if n := requests.Load(); n != 1 {
