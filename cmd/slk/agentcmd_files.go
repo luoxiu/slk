@@ -21,7 +21,9 @@ import (
 
 	"github.com/gammons/slk/internal/filedl"
 	slackclient "github.com/gammons/slk/internal/slack"
+	"github.com/gammons/slk/internal/slack/mrkdwn"
 	"github.com/gammons/slk/internal/slackhttp"
+	"github.com/gammons/slk/internal/ui/messages/blockkit"
 	"github.com/slack-go/slack"
 )
 
@@ -165,10 +167,13 @@ type agentUploadedFile struct {
 // loses that permalink: the files are posted, and failing the command
 // would invite a retry that posts them twice.
 func uploadAgentFiles(ctx context.Context, env *agentEnv, client *slackclient.Client, channelID, threadTS, comment string, files []agentAttachment) error {
-	// The comment is Slack mrkdwn, like a send's text (its **bold**
-	// already made *bold* by agentBody), and initial_comment takes
-	// mrkdwn: it goes as typed.
+	// initial_comment takes only Slack mrkdwn, while a send's text may
+	// also hold [label](url). Going through the same block a send posts
+	// turns those into <url|label>; as typed, Slack shows the brackets.
 	comment = strings.TrimSpace(comment)
+	if block := mrkdwn.Convert(comment); block != nil {
+		comment = blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
+	}
 	out := agentUploadResult{OK: true, ChannelID: channelID, ThreadTS: threadTS, Files: make([]agentUploadedFile, 0, len(files))}
 	for i, a := range files {
 		caption := ""
