@@ -455,7 +455,7 @@ func agentPermalinkThreadTS(permalink string) string {
 // ---------------------------------------------------------------------
 
 // agentThreadListMax is the most threads one `slk thread list` returns:
-// ten pages of Slack's Threads view.
+// a hundred pages of Slack's Threads view, or more.
 const agentThreadListMax = 1000
 
 type agentThreadEntry struct {

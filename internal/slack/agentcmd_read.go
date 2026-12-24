@@ -193,10 +193,13 @@ type ThreadSubscriptionList struct {
 // most. So an unread thread says nothing about how far the reading got:
 // the last read thread of a page is the position, for the cursor and for
 // stopping. A page of unread threads only hides the read ones between
-// its last thread and the cursor, and no request shows those while that
-// many are unread; the list is then marked Incomplete. A page in any
-// other order is marked the same way: a caller retrying an error would
-// get that same page again.
+// its last thread and the cursor; most of them cannot be asked for while
+// that many are unread, so the list is marked Incomplete. A page in any
+// other order, or with no latest_reply at all, is marked the same way: a
+// caller retrying an error would get that same page again.
+//
+// Unread threads older than isNew's bound take up room on every page, so
+// nine of them make it one read thread to a request.
 //
 // An item it cannot read is an error; ListThreadSubscriptions skips it.
 //
@@ -277,7 +280,7 @@ func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew f
 			at := read
 			if at == "" {
 				at = unread
-				list.Incomplete = list.Incomplete || at != ""
+				list.Incomplete = true
 			} else {
 				// Everything down to at has been seen, so more than limit of
 				// those are enough; an older unread one is not among the newest.
@@ -292,10 +295,10 @@ func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew f
 					break
 				}
 			}
-			if at != "" && (at <= top || !isNew(at)) {
+			if at == "" || at <= top || !isNew(at) { // "" is no position to go on from
 				break
 			}
-			if at == "" || cursor != "" && at >= cursor {
+			if cursor != "" && at >= cursor {
 				return ThreadSubscriptionList{}, fmt.Errorf("subscriptions.thread.getView: pagination cursor did not advance (current_ts=%q next=%q)", cursor, at)
 			}
 			cursor = at

@@ -1327,6 +1327,15 @@ func TestThreadListPageEndingWithoutLatestReply(t *testing.T) {
 		`{"channel_id":"C3","thread_ts":"1700000003.000100","latest_reply":"1790000007.000100","last_read":"1790000007.000100","reply_count":1}],"has_more":false}`)
 }
 
+// TestThreadListPageWithoutPosition: a page with no latest_reply at all
+// cannot be paged past; a retry would get it again, so it is no error.
+func TestThreadListPageWithoutPosition(t *testing.T) {
+	srv := newReadFake(t, map[string]func(url.Values) string{"/api/subscriptions.thread.getView": readFixed(
+		`{"ok":true,"has_more":true,"threads":[{"root_msg":{"channel":"C1","thread_ts":"1700000001.000100","subscribed":true}}]}`)})
+	code, out, errOut := runRead(t, srv, "thread", "list", "--since", "1790000005.000000")
+	wantOut(t, code, out, errOut, `{"threads":[],"has_more":false,"incomplete":true}`)
+}
+
 // TestThreadListFailsRatherThanDropAThread: a list that may be missing
 // threads is an error, not a shorter list.
 func TestThreadListFailsRatherThanDropAThread(t *testing.T) {
