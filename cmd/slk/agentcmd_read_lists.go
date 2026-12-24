@@ -1,5 +1,5 @@
 // This file implements the read-only agent commands that list things:
-// unreads, search messages, channel list and user get. See
+// unreads, search messages, thread list, channel list and user get. See
 // docs/superpowers/specs/2026-11-12-agent-cli-design.md.
 
 package main
@@ -317,7 +317,7 @@ func describeAgentUnread(ctx context.Context, client *slackclient.Client, lim ch
 	}
 	if info.IsIM && name == "" && info.User != "" {
 		p, err := agentLimited(ctx, lim, func() (*slackclient.UserProfile, error) {
-			return client.GetUserProfileContext(ctx, info.User)
+			return client.AgentUserProfile(ctx, info.User)
 		})
 		switch {
 		case err == nil:
@@ -409,7 +409,9 @@ func runAgentSearchMessages(ctx context.Context, env *agentEnv, args []string) e
 	if err != nil {
 		return err
 	}
-	res, err := client.SearchMessagesNewestFirst(ctx, agentSearchQuery(pos[0], *after, *before, *user), count)
+	res, err := agentRetryRateLimit(ctx, func() ([]slackclient.SearchHit, error) {
+		return client.SearchMessagesNewestFirst(ctx, agentSearchQuery(pos[0], *after, *before, *user), count)
+	})
 	if err != nil {
 		return err
 	}
@@ -446,6 +448,71 @@ func agentPermalinkThreadTS(permalink string) string {
 		return ""
 	}
 	return u.Query().Get("thread_ts")
+}
+
+// ---------------------------------------------------------------------
+// thread list
+// ---------------------------------------------------------------------
+
+// agentThreadListMax is the most threads one `slk thread list` returns:
+// ten pages of Slack's Threads view.
+const agentThreadListMax = 1000
+
+type agentThreadEntry struct {
+	ChannelID   string `json:"channel_id"`
+	ThreadTS    string `json:"thread_ts"`
+	LatestReply string `json:"latest_reply"`
+	LastRead    string `json:"last_read"`
+	ReplyCount  int    `json:"reply_count"`
+}
+
+// runAgentThreadList is `slk thread list`: the threads the user is
+// subscribed to, newest reply first. --since keeps the ones with a reply
+// after it and stops paging there, so catching up after a short gap is
+// one request. has_more says some were left out by --limit or
+// agentThreadListMax.
+func runAgentThreadList(ctx context.Context, env *agentEnv, args []string) error {
+	f := newAgentFlags(env, "thread list")
+	workspace := f.workspace()
+	since := f.String("since", "", "only threads whose latest reply is after this `ts`")
+	limit := f.Int("limit", agentThreadListMax, fmt.Sprintf("return at most `N` threads (up to %d)", agentThreadListMax))
+	if _, err := f.parseExact(args); err != nil {
+		return err
+	}
+	if err := checkAgentTS(f, "since", *since); err != nil {
+		return err
+	}
+	if *limit < 1 {
+		return f.usageError("--limit must be at least 1")
+	}
+	client, err := env.openClient(ctx, *workspace, "")
+	if err != nil {
+		return err
+	}
+	var isNew func(string) bool
+	if *since != "" {
+		isNew = func(latestReply string) bool {
+			return latestReply != "" && agentTSLess(*since, latestReply)
+		}
+	}
+	views, more, err := client.ReadThreadSubscriptions(ctx, min(*limit, agentThreadListMax), isNew)
+	if err != nil {
+		return err
+	}
+	out := struct {
+		Threads []agentThreadEntry `json:"threads"`
+		HasMore bool               `json:"has_more"`
+	}{Threads: make([]agentThreadEntry, 0, len(views)), HasMore: more}
+	for _, v := range views {
+		out.Threads = append(out.Threads, agentThreadEntry{
+			ChannelID:   v.Subscription.ChannelID,
+			ThreadTS:    v.Subscription.ThreadTS,
+			LatestReply: v.LatestReply,
+			LastRead:    v.Subscription.LastRead,
+			ReplyCount:  v.ReplyCount,
+		})
+	}
+	return env.writeJSON(out)
 }
 
 // ---------------------------------------------------------------------
@@ -486,7 +553,11 @@ func runAgentChannelList(ctx context.Context, env *agentEnv, args []string) erro
 	if err != nil {
 		return err
 	}
-	channels, next, err := client.ListConversationsPage(ctx, *limit, *cursor)
+	var next string
+	channels, err := agentRetryRateLimit(ctx, func() (page []slackclient.ConversationEntry, err error) {
+		page, next, err = client.ListConversationsPage(ctx, *limit, *cursor)
+		return page, err
+	})
 	if err != nil {
 		return err
 	}
@@ -594,17 +665,16 @@ func runAgentUserGet(ctx context.Context, env *agentEnv, args []string) error {
 	if err != nil {
 		return err
 	}
-	var raw []byte
-	switch {
-	case agentUserIDRe.MatchString(who):
-		raw, err = client.PostForm(ctx, "users.info", url.Values{"user": {who}})
-	default:
-		var id string
+	id := who
+	if !agentUserIDRe.MatchString(who) {
 		if id, err = findAgentUser(ctx, client, who); err != nil {
 			return err
 		}
-		raw, err = client.PostForm(ctx, "users.info", url.Values{"user": {id}})
 	}
+	raw, err := agentRetryRateLimit(ctx, func() ([]byte, error) {
+		raw, err := client.PostForm(ctx, "users.info", url.Values{"user": {id}})
+		return raw, slackclient.AgentRateLimited(err)
+	})
 	if err != nil {
 		return err
 	}

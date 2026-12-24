@@ -21,7 +21,7 @@ func (c *Client) FileInfo(ctx context.Context, fileID string) (*slack.File, erro
 	if err != nil {
 		var rl *rateLimitError
 		if errors.As(err, &rl) {
-			return nil, fmt.Errorf("files.info: %w", &slack.RateLimitedError{RetryAfter: rl.retryAfter})
+			return nil, fmt.Errorf("files.info: %w", asSlackRateLimited(rl))
 		}
 		return nil, fmt.Errorf("files.info: %w", err)
 	}

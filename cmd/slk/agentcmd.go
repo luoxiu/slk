@@ -117,6 +117,7 @@ func agentCommands() []agentCommand {
 		{"message scheduled cancel", "<id>", runAgentScheduledCancel},
 		{"unreads", "[--max-messages N] [--max-body-chars N]", runAgentUnreads},
 		{"search messages", "<query> [--after YYYY-MM-DD] [--before YYYY-MM-DD] [--user U] [--limit N]", runAgentSearchMessages},
+		{"thread list", "[--since TS] [--limit N]", runAgentThreadList},
 		{"channel list", "[--limit N] [--cursor C]", runAgentChannelList},
 		{"channel mark", "<target> [--ts TS] [--thread-ts TS]", runAgentChannelMark},
 		{"user get", "<user-id|email|@handle>", runAgentUserGet},
@@ -391,7 +392,7 @@ func (f *agentFlags) parse(args []string) ([]string, error) {
 			i++
 		}
 	}
-	if err := f.FlagSet.Parse(flags); err != nil {
+	if err := f.Parse(flags); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			return nil, err
 		}
@@ -652,17 +653,20 @@ func (env *agentEnv) writeJSON(v any) error {
 // (message list/get, search messages, unreads, listen). Empty fields
 // are left out, except ts, author and content.
 type agentMessage struct {
-	TS         string          `json:"ts"`
-	ThreadTS   string          `json:"thread_ts,omitempty"`
-	ReplyCount int             `json:"reply_count,omitempty"`
-	ChannelID  string          `json:"channel_id,omitempty"`
-	Author     agentAuthor     `json:"author"`
-	Content    string          `json:"content"`
-	Subtype    string          `json:"subtype,omitempty"`
-	Edited     bool            `json:"edited,omitempty"`
-	Files      []agentFile     `json:"files,omitempty"`
-	Reactions  []agentReaction `json:"reactions,omitempty"`
-	Permalink  string          `json:"permalink,omitempty"`
+	TS         string `json:"ts"`
+	ThreadTS   string `json:"thread_ts,omitempty"`
+	ReplyCount int    `json:"reply_count,omitempty"`
+	// LatestReply is the ts of the thread's newest reply. Slack sends it
+	// on a thread's root only.
+	LatestReply string          `json:"latest_reply,omitempty"`
+	ChannelID   string          `json:"channel_id,omitempty"`
+	Author      agentAuthor     `json:"author"`
+	Content     string          `json:"content"`
+	Subtype     string          `json:"subtype,omitempty"`
+	Edited      bool            `json:"edited,omitempty"`
+	Files       []agentFile     `json:"files,omitempty"`
+	Reactions   []agentReaction `json:"reactions,omitempty"`
+	Permalink   string          `json:"permalink,omitempty"`
 }
 
 type agentAuthor struct {
@@ -733,15 +737,16 @@ func encodeAgentMessage(m slack.Message, channelID string, opts agentMessageOpti
 		content = cut + opts.CutMarker
 	}
 	out := agentMessage{
-		TS:         m.Timestamp,
-		ThreadTS:   m.ThreadTimestamp,
-		ReplyCount: m.ReplyCount,
-		ChannelID:  channelID,
-		Author:     agentAuthor{UserID: m.User, BotID: m.BotID, Username: m.Username},
-		Content:    content,
-		Subtype:    m.SubType,
-		Edited:     m.Edited != nil,
-		Permalink:  opts.Permalink,
+		TS:          m.Timestamp,
+		ThreadTS:    m.ThreadTimestamp,
+		ReplyCount:  m.ReplyCount,
+		LatestReply: m.LatestReply,
+		ChannelID:   channelID,
+		Author:      agentAuthor{UserID: m.User, BotID: m.BotID, Username: m.Username},
+		Content:     content,
+		Subtype:     m.SubType,
+		Edited:      m.Edited != nil,
+		Permalink:   opts.Permalink,
 	}
 	for _, f := range m.Files {
 		af := agentFile{ID: f.ID, Name: f.Name, Title: f.Title, Mimetype: f.Mimetype}

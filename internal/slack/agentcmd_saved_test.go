@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -106,19 +107,52 @@ func TestPostMultipartErrors(t *testing.T) {
 	}
 }
 
-// agentPost: a 429 from the form-encoded endpoints comes back as a
-// *slack.RateLimitedError too, so the commands can wait it out.
-func TestAgentPostRateLimit(t *testing.T) {
+// TestAgentRateLimitIsSlacksOwn: a 429 comes back as a
+// *slack.RateLimitedError with Slack's whole Retry-After, not the 10s cap
+// the TUI waits, so the commands do not ask again inside the limit.
+func TestAgentRateLimitIsSlacksOwn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Retry-After", "3")
+		w.Header().Set("Retry-After", "30")
 		w.WriteHeader(http.StatusTooManyRequests)
 	}))
 	defer srv.Close()
 	c := NewClient("xoxc-test", "d-cookie")
 	pointClientAtTestServer(t, c, srv)
-	_, _, _, err := c.ListSavedPage(context.Background(), "", 50, "")
-	var rl *slack.RateLimitedError
-	if !errors.As(err, &rl) || rl.RetryAfter != 3*time.Second {
-		t.Errorf("err = %v, want a *slack.RateLimitedError of 3s", err)
+	ctx := context.Background()
+	for name, call := range map[string]func() error{
+		"form (channel list, later)": func() error { _, _, err := c.ListConversationsPage(ctx, 1, ""); return err },
+		"search":                     func() error { _, err := c.SearchMessagesNewestFirst(ctx, "x", 1); return err },
+		"unreads":                    func() error { _, _, err := c.AgentUnreadCounts(ctx); return err },
+		"profile":                    func() error { _, err := c.AgentUserProfile(ctx, "U1"); return err },
+		"thread list, user get": func() error {
+			_, err := c.PostForm(ctx, "users.info", nil)
+			return AgentRateLimited(err)
+		},
+	} {
+		var rl *slack.RateLimitedError
+		if err := call(); !errors.As(err, &rl) || rl.RetryAfter != 30*time.Second {
+			t.Errorf("%s: err = %v, want a *slack.RateLimitedError of 30s", name, err)
+		}
+	}
+}
+
+// TestReadThreadSubscriptionsRetryAfterZero: "Retry-After: 0" gets
+// WaitOutRateLimit's default wait, not a busy loop.
+func TestReadThreadSubscriptionsRetryAfterZero(t *testing.T) {
+	var requests atomic.Int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		w.Header().Set("Retry-After", "0")
+		w.WriteHeader(http.StatusTooManyRequests)
+	}))
+	defer srv.Close()
+	c := newTestClient(srv)
+	ctx, cancel := context.WithTimeout(context.Background(), 200*time.Millisecond)
+	defer cancel()
+	if _, _, err := c.ReadThreadSubscriptions(ctx, 1, nil); !errors.Is(err, context.DeadlineExceeded) {
+		t.Errorf("err = %v, want the context's", err)
+	}
+	if n := requests.Load(); n != 1 {
+		t.Errorf("%d requests, want 1", n)
 	}
 }

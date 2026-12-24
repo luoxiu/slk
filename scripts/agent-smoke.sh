@@ -202,6 +202,7 @@ else
 fi
 
 check "unreads --max-messages 3" unreads unreads --max-messages 3
+check "thread list --limit 20" threads thread list --limit 20
 check "message draft list" drafts message draft list
 check "message scheduled list" scheduled message scheduled list
 check "later list --limit 5" later later list --limit 5

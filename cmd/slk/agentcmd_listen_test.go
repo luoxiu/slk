@@ -318,6 +318,11 @@ func (f *fakeSocket) CheckAuth(context.Context) error {
 	return f.authErr
 }
 
+// fakeEndReason is what the scripted sockets say ended them.
+const fakeEndReason = "connection reset; last frame 3s ago"
+
+func (f *fakeSocket) WebSocketEndReason() string { return fakeEndReason }
+
 func (f *fakeSocket) counts() (started, stops, auths int) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
@@ -395,9 +400,9 @@ func TestListenDisconnectedPrecedesNextHello(t *testing.T) {
 	assertLines(t, got, []string{
 		helloLine(),
 		messageLine("1793932809.000100", "first"),
-		disconnectedLine("connection lost"),
+		disconnectedLine("connection lost: " + fakeEndReason),
 		disconnectedLine(dialErr.Error()),
-		disconnectedLine("connection closed before hello"),
+		disconnectedLine("connection closed before hello: " + fakeEndReason),
 		helloLine(),
 		messageLine("1793932999.000100", "second"),
 	})
@@ -438,7 +443,7 @@ func TestListenAuthFailureExits2(t *testing.T) {
 			}
 			assertLines(t, out.lines(), []string{
 				helloLine(),
-				disconnectedLine("connection lost"),
+				disconnectedLine("connection lost: " + fakeEndReason),
 				disconnectedLine(handshake.Error()),
 			})
 			if started, _, auths := sock.counts(); started != 2 || auths != 1 {
@@ -559,6 +564,7 @@ func (s stuckSocket) StartWebSocket(slackclient.EventHandler) error {
 func (stuckSocket) StopWebSocket() error            { return nil }
 func (stuckSocket) WsDone() <-chan struct{}         { return nil }
 func (stuckSocket) CheckAuth(context.Context) error { return nil }
+func (stuckSocket) WebSocketEndReason() string      { return fakeEndReason }
 
 // ---------------------------------------------------------------------
 // Opening the client
@@ -710,7 +716,7 @@ func TestListenEndToEndReconnects(t *testing.T) {
 				t.Errorf("message %s", raw)
 			}
 		case "disconnected":
-			if l.Error != "connection lost" {
+			if l.Error != "connection lost: EOF without a close frame; last frame 0s ago" {
 				t.Errorf("disconnected %s", raw)
 			}
 		}
