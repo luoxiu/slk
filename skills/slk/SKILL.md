@@ -169,7 +169,7 @@ slk message scheduled list
   `--after`、`--before` 照 Slack 搜索的 `after:`、`before:`，都不含当天：要今天和昨天的，`--after` 写前天的日期。
 - `thread list`：`{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧。
   `--since` 不含等于它的，翻到它就停，断得不久的话一次请求就够。最多 1000 个；`has_more` 为真是被 `--limit` 或 1000 截断了、还有符合的没给全。
-  有 `"incomplete": true` 时，用户已经读过的 thread 可能没列全：没读的超过一页（10 个）时 Slack 只先给没读的，比它们新的读过的看不到。没读的不受影响。
+  有 `"incomplete": true` 时，用户已经读过的 thread 可能没列全：没读的超过一页（10 个）时 Slack 只先给没读的，比它们新的读过的看不到。没读的不受影响。重试没用，别当成出错。
   读到看不懂的数据会报错、退出码 1。翻页那几秒里来了新回复又被删掉的 thread 可能漏掉，一个都不能漏就过几分钟再列一次。
 - `channel list`：`{"channels": [{"id","name","is_channel","is_group","is_im","is_mpim","is_private","is_ext_shared","is_pending_ext_shared","user"}], "next_cursor": "…"}`。私信的 `user` 是对方的 ID，没有下一页时 `next_cursor` 是空字符串。
   `is_ext_shared` 是跟公司外的人共用的频道（Slack Connect），`is_pending_ext_shared` 是共用还在等批准。Slack 没给时不输出这一格（私信常这样），没有就是不知道，别当成 false。
