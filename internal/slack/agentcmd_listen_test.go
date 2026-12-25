@@ -150,10 +150,11 @@ func TestWebSocketEndReason(t *testing.T) {
 	}
 }
 
-// startQuietSocket starts c against a server that never sends a data
-// frame and hands every ping it reads to onPing, with the read timeout
-// and ping interval shortened for the test.
-func startQuietSocket(t *testing.T, timeout, interval time.Duration, onPing func(server *websocket.Conn, data string) error) *Client {
+// startQuietSocket starts a client against a server that sends first
+// (nothing if empty), then no other data frame, and hands every ping it
+// reads to onPing. The read timeout and ping interval are shortened for
+// the test.
+func startQuietSocket(t *testing.T, first string, timeout, interval time.Duration, onPing func(server *websocket.Conn, data string) error) *Client {
 	t.Helper()
 	oldTimeout, oldInterval := wsReadTimeout, wsPingInterval
 	wsReadTimeout, wsPingInterval = timeout, interval
@@ -167,6 +168,11 @@ func startQuietSocket(t *testing.T, timeout, interval time.Duration, onPing func
 		}
 		defer conn.Close()
 		conn.SetPingHandler(func(data string) error { return onPing(conn, data) })
+		if first != "" {
+			if err := conn.WriteMessage(websocket.TextMessage, []byte(first)); err != nil {
+				t.Errorf("first frame: %v", err)
+			}
+		}
 		for {
 			if _, _, err := conn.ReadMessage(); err != nil {
 				return
@@ -183,17 +189,34 @@ func startQuietSocket(t *testing.T, timeout, interval time.Duration, onPing func
 	return c
 }
 
-// TestWebSocketQuietServerStaysUp: Slack sends nothing on a quiet
-// socket, pings included, so the client's own pings must keep it up.
+func answerPing(server *websocket.Conn, data string) error {
+	return server.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(time.Second))
+}
+
+// TestWebSocketQuietServerStaysUp: after hello Slack sends nothing on a
+// quiet socket, pings included, so the client's own pings must keep it up.
 func TestWebSocketQuietServerStaysUp(t *testing.T) {
 	const timeout = 500 * time.Millisecond
-	c := startQuietSocket(t, timeout, timeout/5, func(server *websocket.Conn, data string) error {
-		return server.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(time.Second))
-	})
+	c := startQuietSocket(t, `{"type":"hello"}`, timeout, timeout/5, answerPing)
 	select {
 	case <-c.WsDone():
 		t.Fatalf("a quiet socket whose server answers pings ended: %s", c.WebSocketEndReason())
 	case <-time.After(3 * timeout):
+	}
+}
+
+// TestWebSocketNoDataTimesOut: a socket that never delivers a first
+// message is not kept up by pongs, so its owner can dial again.
+func TestWebSocketNoDataTimesOut(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	c := startQuietSocket(t, "", timeout, timeout/5, answerPing)
+	select {
+	case <-c.WsDone():
+	case <-time.After(10 * timeout):
+		t.Fatal("a socket without a first message did not time out")
+	}
+	if reason := c.WebSocketEndReason(); !strings.HasPrefix(reason, "timed out waiting for a frame; no frame in ") {
+		t.Errorf("reason %q, want the read timeout", reason)
 	}
 }
 
@@ -204,7 +227,7 @@ func TestWebSocketUnansweredPingsTimeOut(t *testing.T) {
 	const timeout = 500 * time.Millisecond
 	const interval = timeout / 5
 	var pings atomic.Int32
-	c := startQuietSocket(t, timeout, interval, func(*websocket.Conn, string) error {
+	c := startQuietSocket(t, `{"type":"hello"}`, timeout, interval, func(*websocket.Conn, string) error {
 		pings.Add(1)
 		return nil
 	})
@@ -213,7 +236,7 @@ func TestWebSocketUnansweredPingsTimeOut(t *testing.T) {
 	case <-time.After(10 * timeout):
 		t.Fatal("a socket whose server answers nothing did not time out")
 	}
-	if reason := c.WebSocketEndReason(); !strings.HasPrefix(reason, "timed out waiting for a frame; no frame in ") {
+	if reason := c.WebSocketEndReason(); !strings.HasPrefix(reason, "timed out waiting for a frame; last frame ") {
 		t.Errorf("reason %q, want the read timeout", reason)
 	}
 	time.Sleep(interval) // a ping already on its way
