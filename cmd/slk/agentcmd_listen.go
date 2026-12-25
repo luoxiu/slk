@@ -59,11 +59,12 @@ const (
 	listenStepTimeout = 3 * time.Minute
 	// listenHelloTimeout is how long a connection may go without Slack's
 	// hello, which normally is the first frame, within a second or two
-	// of the handshake. StartWebSocket pings every 25s and each pong
-	// resets its 60s read deadline, so a socket that answers pings but
-	// never says hello would otherwise stay up, and listen silent, for
-	// good. Past 60s, a socket that answers nothing is still ended by the
-	// read deadline first ("connection closed before hello"); under
+	// of the handshake. StartWebSocket's 60s read deadline ends a socket
+	// that sends nothing. Any other frame resets it, and a first message
+	// that is not hello also starts StartWebSocket's own pings, so such a
+	// socket would otherwise stay up, and listen silent, for good. Past
+	// 60s, a socket that sends nothing is still ended by the read
+	// deadline first ("connection closed before hello"); under
 	// listenStepTimeout, because this one is no hang: the socket can be
 	// closed and dialled again, so listen reconnects instead of exiting.
 	listenHelloTimeout = 90 * time.Second
@@ -245,10 +246,10 @@ func (l *agentListener) run(ctx context.Context, sock listenSocket) error {
 // signal, or stdout failing.
 //
 // A dead connection that sends nothing ends by itself:
-// StartWebSocket's reader gives up after 60s without a frame, not even
-// a pong to its own pings, and WsDone closes. One that is kept alive but
-// has not said hello after helloTimeout is closed here; only hello
-// stops that timer, so pongs do not extend it.
+// StartWebSocket's reader gives up after 60s without a frame, a pong
+// included, and WsDone closes. One that is kept alive but has not said
+// hello after helloTimeout is closed here; only hello stops that timer,
+// so pongs do not extend it.
 func (l *agentListener) await(ctx context.Context, sock listenSocket, s *listenSession) (string, error) {
 	helloTimer := time.NewTimer(l.helloTimeout)
 	defer helloTimer.Stop()

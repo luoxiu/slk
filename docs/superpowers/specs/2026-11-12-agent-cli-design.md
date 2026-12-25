@@ -266,9 +266,9 @@ Slack 的「稍后」（Later）。走网页版的 `saved.*` 接口。`list` 是
 - 网络问题不退出，一直重试。
 
 连上之后 90 秒还没等到 `hello`，就关掉这条连接，写一行 `disconnected`（`error` 是「no hello within 1m30s」），照常 `auth.test`、退避、重连。
-Slack 不发 ping，安静时什么都不发，所以库里每 25 秒自己发一个 WebSocket ping，Slack 回的 pong 会续上 60 秒的读超时。
-一条一直回 pong、就是不发 `hello` 的连接否则永远挂着，`listen` 一声不吭；这 90 秒只有 `hello` 能停，pong 续不了。
-90 秒比读超时长，所以连 pong 都不回的连接还是先被读超时结束；比握手的 3 分钟短，因为这种连接关得掉、能重拨，不用退出。
+Slack 不发 ping，安静时什么都不发，所以库里收到第一帧数据之后每 25 秒自己发一个 WebSocket ping，回来的 pong 会续上 60 秒的读超时。
+第一帧数据没到就不发，连上后一直没动静的连接照旧 60 秒断。剩下一种是有别的帧、就是不发 `hello`，否则永远挂着，`listen` 一声不吭；这 90 秒只有 `hello` 能停，pong 续不了。
+90 秒比读超时长，所以完全没动静的连接还是先被读超时结束；比握手的 3 分钟短，因为这种连接关得掉、能重拨，不用退出。
 
 `disconnected` 的 `error` 和 stderr 那一行写出去之前都过一遍脱敏：去掉 URL 的查询串（`?` 起到空格或引号为止），`xox[a-z]-…` 形状的 token 和 cookie 换成 `[redacted]`。
 websocket 的 URL 在查询串里带着 token，gorilla/websocket 解析不了这个 URL 时会把它原样写进错误。

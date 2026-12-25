@@ -566,7 +566,7 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 	// forever on a silently-dropped TCP connection (e.g., wifi disconnect).
 	// Slack does not ping, and sends nothing at all while the workspace is
 	// quiet, so the pinger below asks for a pong well within the deadline.
-	wsTimeout := wsReadTimeout
+	wsTimeout, pingInterval := wsReadTimeout, wsPingInterval
 	conn.SetReadDeadline(time.Now().Add(wsTimeout))
 	conn.SetPongHandler(func(string) error {
 		trace.frame()
@@ -586,30 +586,11 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 	// frame delivery bounded; only the dispatch goroutine calls the handler.
 	messages := make(chan []byte)
 	readerDone := make(chan struct{})
-	go func() {
-		defer close(messages)
-		defer close(readerDone)
-		for {
-			_, message, err := conn.ReadMessage()
-			if err != nil {
-				trace.end(err)
-				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
-					return
-				}
-				// Read error (timeout, connection closed, etc.) — exit loop
-				return
-			}
-			trace.frame()
-			// Reset deadline on every successful read
-			conn.SetReadDeadline(time.Now().Add(wsTimeout))
-			messages <- message
-		}
-	}()
 	// The pinger writes to this conn, never c.wsConn, so it cannot reach a
 	// later socket. A failed write is final for the conn; it just stops,
 	// and the reader reports why the socket ended.
-	tick := time.NewTicker(wsPingInterval)
-	go func() {
+	ping := func() {
+		tick := time.NewTicker(pingInterval)
 		defer tick.Stop()
 		for {
 			select {
@@ -623,6 +604,33 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 			if err != nil {
 				return
 			}
+		}
+	}
+	go func() {
+		defer close(messages)
+		defer close(readerDone)
+		pinging := false
+		for {
+			_, message, err := conn.ReadMessage()
+			if err != nil {
+				trace.end(err)
+				if websocket.IsCloseError(err, websocket.CloseNormalClosure, websocket.CloseGoingAway) {
+					return
+				}
+				// Read error (timeout, connection closed, etc.) — exit loop
+				return
+			}
+			trace.frame()
+			// Reset deadline on every successful read
+			conn.SetReadDeadline(time.Now().Add(wsTimeout))
+			// Ping only once Slack has sent its first message, normally
+			// hello: pongs from the start would keep up a socket that
+			// never gets that far, which should time out and be redialled.
+			if !pinging {
+				pinging = true
+				go ping()
+			}
+			messages <- message
 		}
 	}()
 	c.wsLive.Store(true)

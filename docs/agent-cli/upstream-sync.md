@@ -108,8 +108,9 @@ git diff --stat upstream/main HEAD
 8. `internal/slack/client.go`。fork 改了四块，用它们的代码在 `internal/slack/agentcmd_listen.go`、`agentcmd_read.go`、`agentcmd_post.go`：
    - `StartWebSocket` 里记断线原因：`Client` 多一个 `wsTrace` 字段，建连接时 `newWSTrace()`，pong、ping 处理函数和读到消息的地方各调一次 `trace.frame()`，`ReadMessage` 报错的分支调一次 `trace.end(err)`。
      上游重写读循环就把这几行补回去：凡是续读超时的地方都要 `trace.frame()`。
-   - `StartWebSocket` 里每 25 秒发一个 WebSocket ping（`WriteControl`，拿 `wsMu`）。上游的注释说 Slack 约每 30 秒发一次 ping，实测不发：
+   - `StartWebSocket` 里收到第一帧数据之后，每 25 秒发一个 WebSocket ping（`WriteControl`，拿 `wsMu`）。上游的注释说 Slack 约每 30 秒发一次 ping，实测不发：
      频道安静时 Slack 什么都不发，60 秒读超时一到就误判断线。Slack 回 pong，`PongHandler` 续上读超时；连 pong 都没有才算断。
+     第一帧（正常是 `hello`）没到之前不发：不然一直不说 `hello` 的连接会被 pong 永远续下去，界面那边没有等 `hello` 的计时器，只能靠读超时断。
      发 ping 的 goroutine 只写自己那条 `conn`，读循环一结束（`readerDone`）就停。两个时长是包变量 `wsReadTimeout`、`wsPingInterval`，只为测试能调短。
      上游重写这一段就把它补回去；上游自己加了心跳就用上游的，删掉这份。
    - `ListThreadSubscriptions` 里请求和解析一页的部分拆成 `readThreadSubscriptionsPage`，`slk thread list`（`ReadThreadSubscriptions`）也用它。上游改了请求或解析，改进这个函数里，不要给 agent 命令另抄一份。
@@ -117,7 +118,7 @@ git diff --stat upstream/main HEAD
      `ThreadSubscriptionView` 多了 `LatestReply`、`ReplyCount`。
    - `postForm` 的 429 除了封顶 10 秒的 `retryAfter`，多存一个没封顶的 `advised`。agent 命令经 `asSlackRateLimited` 用 `advised`，界面照旧用 `retryAfter`。
 
-   验：`go test ./internal/slack -run 'WebSocketEndReason|WebSocketQuiet|WebSocketUnanswered|ThreadSubscriptions|AgentRateLimit'`、`go test ./cmd/slk -run 'ThreadList|Listen'`。
+   验：`go test ./internal/slack -run 'WebSocketEndReason|WebSocketQuiet|WebSocketUnanswered|WebSocketNoData|ThreadSubscriptions|AgentRateLimit'`、`go test ./cmd/slk -run 'ThreadList|Listen'`。
 
 ## 怎么验
 
