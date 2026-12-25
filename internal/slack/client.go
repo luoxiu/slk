@@ -84,6 +84,15 @@ const defaultAPIBaseURL = "https://slack.com/api/"
 // protocol fingerprint being impersonated.
 const defaultWSBaseURL = "wss://wss-primary.slack.com"
 
+// wsReadTimeout is how long a socket may go without a frame, a pong
+// included, before it counts as dead. wsPingInterval is how often slk
+// pings, short enough that one lost pong does not end the socket.
+// Variables only so tests can shorten them; StartWebSocket reads them once.
+var (
+	wsReadTimeout  = 60 * time.Second
+	wsPingInterval = 25 * time.Second
+)
+
 // Client wraps the slack-go library, providing RTM connectivity
 // and a simplified Web API surface for the service layer.
 // Uses browser cookie auth (xoxc token + d cookie).
@@ -553,10 +562,11 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 	c.wsTrace = trace
 
 	// Detect dead connections: set a read deadline that resets on every
-	// incoming message or pong. Slack sends pings ~every 30s, so a 60s
-	// deadline gives plenty of margin. Without this, ReadMessage blocks
+	// incoming message, ping or pong. Without this, ReadMessage blocks
 	// forever on a silently-dropped TCP connection (e.g., wifi disconnect).
-	const wsTimeout = 60 * time.Second
+	// Slack does not ping, and sends nothing at all while the workspace is
+	// quiet, so the pinger below asks for a pong well within the deadline.
+	wsTimeout := wsReadTimeout
 	conn.SetReadDeadline(time.Now().Add(wsTimeout))
 	conn.SetPongHandler(func(string) error {
 		trace.frame()
@@ -575,8 +585,10 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 	// the event owner while the socket is idle. The unbuffered channel keeps
 	// frame delivery bounded; only the dispatch goroutine calls the handler.
 	messages := make(chan []byte)
+	readerDone := make(chan struct{})
 	go func() {
 		defer close(messages)
+		defer close(readerDone)
 		for {
 			_, message, err := conn.ReadMessage()
 			if err != nil {
@@ -591,6 +603,26 @@ func (c *Client) StartWebSocket(handler EventHandler) error {
 			// Reset deadline on every successful read
 			conn.SetReadDeadline(time.Now().Add(wsTimeout))
 			messages <- message
+		}
+	}()
+	// The pinger writes to this conn, never c.wsConn, so it cannot reach a
+	// later socket. A failed write is final for the conn; it just stops,
+	// and the reader reports why the socket ended.
+	tick := time.NewTicker(wsPingInterval)
+	go func() {
+		defer tick.Stop()
+		for {
+			select {
+			case <-readerDone:
+				return
+			case <-tick.C:
+			}
+			c.wsMu.Lock()
+			err := conn.WriteControl(websocket.PingMessage, nil, time.Now().Add(10*time.Second))
+			c.wsMu.Unlock()
+			if err != nil {
+				return
+			}
 		}
 	}()
 	c.wsLive.Store(true)

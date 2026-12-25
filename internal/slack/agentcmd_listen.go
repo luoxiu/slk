@@ -67,7 +67,7 @@ func (t *wsTrace) end(err error) { t.err, t.ended = err, wsTraceNow() }
 func wsTraceNow() time.Time { return time.Now().Round(0) }
 
 // WebSocketEndReason says why the last socket ended and how long before
-// that its last frame (a ping counts) arrived, such as "connection
+// that its last frame (a ping or pong counts) arrived, such as "connection
 // reset; last frame 12s ago". It holds no address, URL or token. Call it
 // after WsDone has closed.
 func (c *Client) WebSocketEndReason() string {

@@ -292,7 +292,7 @@ sleep 60; kill $pid          # SIGTERM，退出码 0
 - `{"type":"hello","team_id","user_id"}`：连上了，包括每次重连。
 - `{"type":"disconnected","error"}`：一次连接结束（断线、没连上都算），之后会自己重连，退避从 1 秒涨到 30 秒。
   连上过又断的，`error` 是 `connection lost: <原因>; last frame <N>s ago`，比如 `connection lost: connection reset; last frame 12s ago`；N 是断的时候离最后一帧多少秒。
-  原因：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping 也算帧）是「timed out waiting for a frame」，系统自己判定超时（发出去的数据或保活一直没人应答）是「connection timed out by the system (ETIMEDOUT)」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
+  原因：对方关的是「closed by the server (close code 1001)」，被重置是「connection reset」，60 秒没收到任何帧（ping、pong 也算帧）是「timed out waiting for a frame」，系统自己判定超时（发出去的数据或保活一直没人应答）是「connection timed out by the system (ETIMEDOUT)」，没有关闭帧就断了是「EOF without a close frame」，其余是「read error: …」。
   还没等到 `hello` 就断的，开头换成 `connection closed before hello`，后面一样。
 - `{"type":"message", …消息对象…, "changed": false, "mentions_me": true}`：新消息；`changed` 为真是有人改了一条消息。`mentions_me` 是这条点了当前用户的名。
 - `{"type":"message_deleted","channel_id","ts"}`
