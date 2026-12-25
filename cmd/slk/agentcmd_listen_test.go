@@ -778,7 +778,7 @@ func TestListenNoHelloReconnects(t *testing.T) {
 			<-release
 			return
 		}
-		// Ping like Slack does and read so the client's pongs (and its
+		// Ping to keep the socket alive and read so the client's pongs (and its
 		// close) arrive, but never say hello.
 		conn.SetPongHandler(func(string) error { pongs.Add(1); return nil })
 		closed := make(chan struct{})

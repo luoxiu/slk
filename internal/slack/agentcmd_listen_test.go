@@ -10,6 +10,7 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"sync/atomic"
 	"syscall"
 	"testing"
 	"time"
@@ -146,6 +147,83 @@ func TestWebSocketEndReason(t *testing.T) {
 				t.Errorf("reason %q, want %q", reason, tc.want)
 			}
 		})
+	}
+}
+
+// startQuietSocket starts c against a server that never sends a data
+// frame and hands every ping it reads to onPing, with the read timeout
+// and ping interval shortened for the test.
+func startQuietSocket(t *testing.T, timeout, interval time.Duration, onPing func(server *websocket.Conn, data string) error) *Client {
+	t.Helper()
+	oldTimeout, oldInterval := wsReadTimeout, wsPingInterval
+	wsReadTimeout, wsPingInterval = timeout, interval
+	t.Cleanup(func() { wsReadTimeout, wsPingInterval = oldTimeout, oldInterval })
+
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+		if err != nil {
+			t.Errorf("upgrade: %v", err)
+			return
+		}
+		defer conn.Close()
+		conn.SetPingHandler(func(data string) error { return onPing(conn, data) })
+		for {
+			if _, _, err := conn.ReadMessage(); err != nil {
+				return
+			}
+		}
+	}))
+	t.Cleanup(srv.Close)
+	c := newTestClient(srv)
+	c.wsBaseURL = "ws" + strings.TrimPrefix(srv.URL, "http")
+	if err := c.StartWebSocket(&mockEventHandler{}); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = c.StopWebSocket() })
+	return c
+}
+
+// TestWebSocketQuietServerStaysUp: Slack sends nothing on a quiet
+// socket, pings included, so the client's own pings must keep it up.
+func TestWebSocketQuietServerStaysUp(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	c := startQuietSocket(t, timeout, timeout/5, func(server *websocket.Conn, data string) error {
+		return server.WriteControl(websocket.PongMessage, []byte(data), time.Now().Add(time.Second))
+	})
+	select {
+	case <-c.WsDone():
+		t.Fatalf("a quiet socket whose server answers pings ended: %s", c.WebSocketEndReason())
+	case <-time.After(3 * timeout):
+	}
+}
+
+// TestWebSocketUnansweredPingsTimeOut: pings nobody answers do not keep
+// a dead socket up, and they stop once it has ended. The connection
+// itself is still open then, so a leaked pinger would reach the server.
+func TestWebSocketUnansweredPingsTimeOut(t *testing.T) {
+	const timeout = 500 * time.Millisecond
+	const interval = timeout / 5
+	var pings atomic.Int32
+	c := startQuietSocket(t, timeout, interval, func(*websocket.Conn, string) error {
+		pings.Add(1)
+		return nil
+	})
+	select {
+	case <-c.WsDone():
+	case <-time.After(10 * timeout):
+		t.Fatal("a socket whose server answers nothing did not time out")
+	}
+	if reason := c.WebSocketEndReason(); !strings.HasPrefix(reason, "timed out waiting for a frame; no frame in ") {
+		t.Errorf("reason %q, want the read timeout", reason)
+	}
+	time.Sleep(interval) // a ping already on its way
+	sent := pings.Load()
+	if sent == 0 {
+		t.Error("the client sent no ping")
+	}
+	time.Sleep(4 * interval)
+	if now := pings.Load(); now != sent {
+		t.Errorf("%d more pings after the socket ended", now-sent)
 	}
 }
 
