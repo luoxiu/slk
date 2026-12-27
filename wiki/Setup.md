@@ -83,8 +83,8 @@ slk --remove-workspace
 ```
 
 Interactive picker. This deletes the saved token from
-`~/.local/share/slk/tokens/`; your `config.toml` and SQLite cache are left
-untouched.
+`~/.local/share/slk/tokens/` (and, in a signed macOS build, from the
+keychain); your `config.toml` and SQLite cache are left untouched.
 
 ## Multiple workspaces
 

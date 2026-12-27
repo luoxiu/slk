@@ -3,7 +3,6 @@
 package slackclient
 
 import (
-	"encoding/json"
 	"errors"
 	"fmt"
 	"os"
@@ -21,6 +20,10 @@ type Token struct {
 	// Source is TokenSourceBrowser for a token signed in from a browser
 	// session, empty for one read from the Slack desktop app.
 	Source string `json:"source,omitempty"`
+	// Vault names the keychain item a token file's credentials are in, when
+	// they are not in the file (see tokenvault.go). Empty in every Token the
+	// store returns.
+	Vault string `json:"vault,omitempty"`
 }
 
 // TokenSourceBrowser marks a token the user signed in from a browser session
@@ -29,14 +32,17 @@ type Token struct {
 const TokenSourceBrowser = "browser"
 
 // TokenStore persists Slack tokens as JSON files in a directory,
-// one file per workspace ({teamID}.json).
+// one file per workspace ({teamID}.json). A signed macOS build keeps the
+// credentials in the keychain instead (see tokenvault.go).
 type TokenStore struct {
-	dir string
+	dir                   string
+	readVault, writeVault secretVault // nil: none
 }
 
 // NewTokenStore creates a TokenStore that reads/writes to the given directory.
 func NewTokenStore(dir string) *TokenStore {
-	return &TokenStore{dir: dir}
+	read, write := systemVaults()
+	return &TokenStore{dir: dir, readVault: read, writeVault: write}
 }
 
 // Save writes a token to disk, creating the directory if needed.
@@ -45,40 +51,39 @@ func (s *TokenStore) Save(token Token) error {
 	if err := os.MkdirAll(s.dir, 0700); err != nil {
 		return fmt.Errorf("creating token dir: %w", err)
 	}
-
-	data, err := json.MarshalIndent(token, "", "  ")
+	token.Vault = ""
+	if s.writeVault == nil {
+		old, _ := s.readFile(token.TeamID)
+		if err := s.writeFile(token); err != nil {
+			return err
+		}
+		if old.Vault != "" && s.readVault != nil {
+			_ = s.readVault.delete(old.Vault) // a signed slk's item, now replaced
+		}
+		return nil
+	}
+	unlock, err := s.lock()
 	if err != nil {
-		return fmt.Errorf("marshaling token: %w", err)
+		return err
 	}
-
-	path := filepath.Join(s.dir, token.TeamID+".json")
-	if err := os.WriteFile(path, data, 0600); err != nil {
-		return fmt.Errorf("writing token: %w", err)
-	}
-	return nil
+	defer unlock()
+	return s.saveToVault(token)
 }
 
 // Load reads a token for the given team ID from disk.
 // Returns an error if the token file does not exist.
 func (s *TokenStore) Load(teamID string) (Token, error) {
-	path := filepath.Join(s.dir, teamID+".json")
-	data, err := os.ReadFile(path)
+	token, err := s.readFile(teamID)
 	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			return Token{}, fmt.Errorf("token not found for team %s", teamID)
-		}
-		return Token{}, fmt.Errorf("reading token: %w", err)
+		return Token{}, err
 	}
-
-	var token Token
-	if err := json.Unmarshal(data, &token); err != nil {
-		return Token{}, fmt.Errorf("unmarshaling token: %w", err)
-	}
-	return token, nil
+	return s.resolve(teamID, token)
 }
 
 // List returns all tokens stored on disk.
-// Corrupted token files are silently skipped.
+// Corrupted token files, and ones whose credentials are gone from the
+// keychain, are silently skipped. A keychain that cannot be read is an error:
+// skipping would look like being signed out.
 func (s *TokenStore) List() ([]Token, error) {
 	entries, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -95,6 +100,9 @@ func (s *TokenStore) List() ([]Token, error) {
 		}
 		teamID := strings.TrimSuffix(entry.Name(), ".json")
 		token, err := s.Load(teamID)
+		if errors.As(err, new(*vaultError)) {
+			return nil, err
+		}
 		if err != nil {
 			continue // skip corrupted tokens
 		}
@@ -106,6 +114,24 @@ func (s *TokenStore) List() ([]Token, error) {
 // Delete removes a token file for the given team ID.
 // Returns nil if the file does not exist.
 func (s *TokenStore) Delete(teamID string) error {
+	item := ""
+	if s.readVault != nil {
+		if _, err := os.Stat(s.dir); err == nil {
+			unlock, err := s.lock()
+			if err != nil {
+				return err
+			}
+			defer unlock()
+		}
+		if file, err := s.readFile(teamID); err == nil {
+			item = file.Vault
+		}
+	}
+	if item != "" {
+		if err := s.readVault.delete(item); err != nil {
+			return fmt.Errorf("deleting credentials from the keychain: %w", err)
+		}
+	}
 	path := filepath.Join(s.dir, teamID+".json")
 	if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
 		return fmt.Errorf("deleting token: %w", err)

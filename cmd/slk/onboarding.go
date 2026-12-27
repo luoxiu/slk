@@ -68,7 +68,11 @@ func addWorkspace(forceBrowser bool) error {
 
 	// Multi-select (all pre-selected, but for the teams signed in from a
 	// browser session: see desktopChoices).
-	saved, _ := tokenStore.List()
+	saved, err := tokenStore.List()
+	if err != nil {
+		// Signing in again is the way out of a keychain item slk cannot read.
+		fmt.Println(dimStyle.Render("  Could not read the saved workspaces: " + err.Error()))
+	}
 	choices, chosen := desktopChoices(workspaces, saved)
 	var opts []huh.Option[string]
 	for _, c := range choices {

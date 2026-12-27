@@ -596,7 +596,7 @@ func TestAgentAuthTestPrintsIdentity(t *testing.T) {
 	if code := runAgent(context.Background(), env, []string{"auth", "test", "--workspace", "acme"}); code != 0 {
 		t.Fatalf("exit %d, stderr %s", code, stderr)
 	}
-	want := `{"ok":true,"team_id":"T1","team":"Acme","user_id":"U1","user":"grant","url":"https://acme.slack.com/"}` + "\n"
+	want := `{"ok":true,"team_id":"T1","team":"Acme","user_id":"U1","user":"grant","url":"https://acme.slack.com/","credential_store":"file"}` + "\n"
 	if stdout.String() != want {
 		t.Errorf("stdout %q\nwant   %q", stdout, want)
 	}

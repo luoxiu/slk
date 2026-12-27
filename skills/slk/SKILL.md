@@ -36,7 +36,10 @@ slk 是 [gammons/slk](https://github.com/gammons/slk)（一个 Slack 终端客�
    slk --add-workspace --browser  # 没装桌面版时，从浏览器的会话导入
    ```
 
-   导入之后 token 存在 `~/.local/share/slk/tokens/`，之后所有命令都只读这里，不再碰钥匙串。不要读、打印或拷贝这个目录里的文件。
+   导入之后，macOS 上带签名的发布版把 token 和 cookie 存在钥匙串里（服务名 `slk`），只有同一签名的 slk 读得到，之后跑命令、升级都不弹框；
+   `~/.local/share/slk/tokens/` 里只剩 workspace 名字这类信息。从旧版升上来，第一条命令会自动把明文搬进钥匙串。
+   Linux、自己编的没签名的版本照旧存在那个目录的文件里。两处都不要读、打印或拷贝。
+   `slk auth test` 的 `credential_store` 说明现在用的是哪种：`keychain` 或 `file`。
 
 3. 登了不止一个 workspace 时，定一个默认的，否则每条命令都要带 `--workspace`：
 
@@ -55,10 +58,12 @@ slk 是 [gammons/slk](https://github.com/gammons/slk)（一个 Slack 终端客�
 
    ```bash
    slk auth test
-   # {"ok":true,"team_id":"T…","team":"example","user_id":"U…","user":"…","url":"https://example.slack.com/"}
+   # {"ok":true,"team_id":"T…","team":"example","user_id":"U…","user":"…","url":"https://example.slack.com/","credential_store":"keychain"}
    ```
 
    退出码 2 就是没登录或登录失效，请用户重跑第 2 步。
+   退出码 1、报 `reading credentials … from the macOS keychain`，是登录还在、只是读不到，不要重新登录：
+   `keychain is locked` 多半是经 SSH 跑的，到那台电脑的桌面会话里跑；`keychain refused` 是用了没签名的 slk，换成发布版。
 
 ## 通用约定
 

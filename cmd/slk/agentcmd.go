@@ -8,8 +8,8 @@
 //
 // Agent commands use only the tokens `slk --add-workspace` stored. They
 // never re-mint from the desktop app (remintTokens, slackdesktop), so
-// they never touch the keychain: callers run them unattended, where a
-// keychain prompt would hang the caller.
+// they never raise a keychain prompt: callers run them unattended, where
+// one would hang the caller.
 
 package main
 
@@ -445,7 +445,7 @@ func isBoolFlag(fl *flag.Flag) bool {
 // ---------------------------------------------------------------------
 
 // openAgentClient is agentEnv.openClient for real use: the token comes
-// from slk's token store (never the keychain), the workspace is picked
+// from slk's token store (which never prompts), the workspace is picked
 // by selectAgentToken, and the client is connected: either by Connect
 // (one auth.test, which then refreshes the session cache) or, when the
 // cache is valid for the token file as it is now, restored from it with

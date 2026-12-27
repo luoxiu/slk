@@ -5,7 +5,12 @@
 
 package main
 
-import "context"
+import (
+	"context"
+	"path/filepath"
+
+	slackclient "github.com/gammons/slk/internal/slack"
+)
 
 // agentAuthTestResult is `slk auth test`'s output.
 type agentAuthTestResult struct {
@@ -15,6 +20,8 @@ type agentAuthTestResult struct {
 	UserID string `json:"user_id"`
 	User   string `json:"user"`
 	URL    string `json:"url"`
+	// CredentialStore is where the login is kept: "keychain" or "file".
+	CredentialStore string `json:"credential_store"`
 }
 
 // runAgentAuthTest checks the stored session with a single auth.test
@@ -37,5 +44,14 @@ func runAgentAuthTest(ctx context.Context, env *agentEnv, args []string) error {
 		UserID: client.UserID(),
 		User:   client.UserName(),
 		URL:    client.TeamURL(),
+
+		CredentialStore: credentialStore(env.fileAuth.TeamID),
 	})
+}
+
+func credentialStore(teamID string) string {
+	if slackclient.NewTokenStore(filepath.Join(xdgData(), "tokens")).InKeychain(teamID) {
+		return "keychain"
+	}
+	return "file"
 }

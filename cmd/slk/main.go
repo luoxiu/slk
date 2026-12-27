@@ -57,6 +57,8 @@ var (
 )
 
 func main() {
+	dropLeakyEnv()
+
 	// `slk --open` talks to the running TUI and exits. It runs before the
 	// debug log is set up: debuglog.Init truncates slk-debug.log in the
 	// cwd, which would erase the running session's log on every link.
@@ -331,7 +333,11 @@ func run() error {
 	tokenDir := filepath.Join(dataDir, "tokens")
 	tokenStore := slackclient.NewTokenStore(tokenDir)
 	tokens, err := tokenStore.List()
-	if err != nil || len(tokens) == 0 {
+	if err != nil {
+		// Not signed out: a locked keychain, say. Onboarding would not help.
+		return fmt.Errorf("list tokens: %w", err)
+	}
+	if len(tokens) == 0 {
 		// No workspaces configured -- launch onboarding automatically
 		if err := addWorkspace(false); err != nil {
 			return err

@@ -49,6 +49,7 @@ git diff --stat upstream/main HEAD
 | --- | --- |
 | `cmd/slk/agentcmd*.go`、`internal/slack/agentcmd*.go` | agent 命令，全是 fork 自己的文件，上游不碰 |
 | `scripts/agent-release.sh`、`scripts/agent-smoke.sh` | 打 agent 版本的包、拿真 Slack 比新旧两版，见「发版」「怎么验」 |
+| `internal/slack/tokenvault*.go`，`auth.go`、`cmd/slk/cleanenv.go`，`cmd/slk/main.go`、`onboarding.go` 里几行，`wiki/Setup.md` 一句 | 登录态存进钥匙串，见第 9 条 |
 | `cmd/slk/main.go` | 3 处插入，见下面第 1 条 |
 | `internal/slack/client.go` | 读循环记断线原因、每 25 秒自己发 WebSocket ping、订阅 thread 的一页拆成 `readThreadSubscriptionsPage`、429 多存一个 `advised`，见第 8 条 |
 | `internal/slack/drafts.go` | `listDrafts` 多一个 `activeOnly` 参数，见第 3 条 |
@@ -120,6 +121,13 @@ git diff --stat upstream/main HEAD
 
    验：`go test ./internal/slack -run 'WebSocketEndReason|WebSocketQuiet|WebSocketUnanswered|WebSocketNoData|ThreadSubscriptions|AgentRateLimit'`、`go test ./cmd/slk -run 'ThreadList|Listen'`。
 
+9. 登录态存进钥匙串。做法全在 `internal/slack/tokenvault*.go`；上游的 `auth.go` 里动了 `Token`（多一个 `Vault`）、`NewTokenStore`、`Save`、`Load`、`List`、`Delete`，
+   `main.go` 里 `tokenStore.List()` 报错时直接退出、不进登录向导（钥匙串锁着不等于没登录），`onboarding.go` 里只提示一句。
+   上游改了 `TokenStore`，守住两条：每次存都新建一个条目、读回来对上了，文件才指过去，最后删旧条目；读不到和没登录要分得开。
+   `main` 第一行的 `dropLeakyEnv`（`cmd/slk/cleanenv.go`）要留在最前面：签名版带着 `GODEBUG`、`SSL_CERT_FILE` 起来会把 cookie 打进日志或交给假证书的代理。
+   上游自己做了钥匙串就用上游的，但要先确认它不经 `/usr/bin/security` 存取：放行了它，别的程序也能借它读。
+   验：`go test ./internal/slack -run Vault`，再拿签过名的包跑冒烟。
+
 ## 怎么验
 
 和 CI 一样，全过才推：
@@ -142,8 +150,11 @@ golangci-lint run                # 装了就跑，v2.14.0
 
 ```sh
 go build -o /tmp/slk-sync ./cmd/slk
+codesign --force --sign "Developer ID Application" --identifier com.github.luoxiu.slk --options runtime /tmp/slk-sync   # 不签读不了钥匙串里的登录态
 scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版二进制
 ```
+
+旧版也要是签名的发布版（0.64.1-agent.7 起）。登录态一进钥匙串，更早的版本就读不到，会报 `not_authed`，也退不回去：要退只能用旧版重新 `slk --add-workspace`。
 
 它强制 `SLK_SAFE_MODE=1`，两版各跑一遍 Ivy（quentin-hq 里读 Slack 的程序）用的只读命令：
 `auth test`、`channel list --limit 999 [--cursor]`、`message list <频道> --max-body-chars -1 --resolve-users`、同一句加 `--thread-ts`、`message list <频道> --include-reactions --resolve-users --max-body-chars 400`、`message get <频道> --ts`、`user get`，
@@ -178,6 +189,7 @@ scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版�
 1. 改动推进 main 之后，切到 main 上 `git merge --ff-only origin/main`（工作区要干净，脚本拿 HEAD 的提交打包）。
 2. 跑 `scripts/agent-release.sh v<上游版本>-agent.<N>`，比如这一轮合到上游 0.64，第一版是 `v0.64.0-agent.1`。
    脚本照 `.goreleaser.yaml` 的 ldflags、build tags 和 `-trimpath`，给 darwin（cgo 开，要在 Mac 上跑）、linux（cgo 关）的 arm64、x86_64 各 `go build` 一份，
+   darwin 的两份用 Developer ID 签名（没有证书的 Mac 上脚本会停下；identifier 不能改，改了新版就读不到旧版存的登录态），
    每份和 `README.md`、`LICENSE` 一起打成 `slk_<版本>_<os>_<arm64|x86_64>.tar.gz`，加 `checksums.txt`，放在 `dist/<tag>/`。
    `.goreleaser.yaml` 里这些参数要是被上游改了，脚本会停下来，先把脚本对齐再打。
 3. 核一下：四个包的名字和上一版一样，本机那个包里的 `slk --version` 打出新版本号和这次的完整 commit。

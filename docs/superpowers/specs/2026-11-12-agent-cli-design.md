@@ -10,7 +10,8 @@ agent-slack 2026-09 之后没再更新，每条命令要好几秒，发一条消
 
 - 走用户自己的 Slack 登录态，不建 Slack app、不要 bot token。
 - 做成 `slk` 的子命令，不另起一个程序：`cmd/slk` 里的 token 读取、选 workspace、按名字找频道这些函数能直接复用。
-- agent 命令永远不碰钥匙串，只用 `slk --add-workspace` 存下的 token：常驻进程半夜弹一个钥匙串密码框会把它卡住。
+- agent 命令永远不弹钥匙串密码框：常驻进程半夜弹一个会把它卡住。只用 `slk --add-workspace` 存下的登录态，不读 Slack 桌面版的钥匙串条目。
+  macOS 上带签名的发布版把登录态存在 slk 自己的钥匙串条目里（`internal/slack/tokenvault*.go`），读它之前先关掉弹框，读不到就报错、退出码 1。
 
 ## 不改上游
 
@@ -251,7 +252,7 @@ Slack 的「稍后」（Later）。走网页版的 `saved.*` 接口。`list` 是
 
 ### `slk auth test`
 
-- 只调一次 `auth.test`，不碰钥匙串。输出 `{"ok": true, "team_id","team","user_id","user","url"}`。没有 token 或 token 失效时退出码 2。
+- 只调一次 `auth.test`，不弹钥匙串。输出 `{"ok": true, "team_id","team","user_id","user","url","credential_store"}`，最后一个是登录态存在哪：`keychain` 或 `file`。没有 token 或 token 失效时退出码 2。
 
 ### `slk listen`
 

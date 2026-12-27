@@ -17,6 +17,12 @@
 # Mac with Xcode's command line tools; linux builds without cgo, as
 # .goreleaser.yaml says, and cross-compiles from anywhere.
 #
+# The darwin binaries are signed with a Developer ID and the hardened
+# runtime: only such a build keeps the Slack login in the keychain, and the
+# keychain knows the next version by the same signer and identifier. So the
+# identifier below must never change, and an unsigned release would find
+# itself locked out of the login. SLK_SIGN_IDENTITY picks the certificate.
+#
 # Output: dist/<tag>/ (dist/ is gitignored).
 
 set -euo pipefail
@@ -60,6 +66,13 @@ if git rev-parse -q --verify "refs/tags/$tag" >/dev/null; then
 		exit 1
 	fi
 fi
+identity=${SLK_SIGN_IDENTITY:-Developer ID Application}
+identifier=com.github.luoxiu.slk
+if ! security find-identity -v -p codesigning | grep -qF "$identity"; then
+	echo "agent-release: no '$identity' certificate on this Mac, so the darwin binaries cannot be signed" >&2
+	exit 1
+fi
+
 date=$(date -u +%Y-%m-%dT%H:%M:%SZ)
 
 out="$root/dist/$tag"
@@ -86,6 +99,11 @@ for t in "${targets[@]}"; do
 	mkdir -p "$dir"
 	CGO_ENABLED=$cgo GOOS=$goos GOARCH=$goarch \
 		go build -tags goolm,sqlite_fts5 -trimpath -ldflags "$ldflags" -o "$dir/slk" ./cmd/slk
+	if [ "$goos" = darwin ]; then
+		codesign --force --sign "$identity" --identifier "$identifier" --options runtime --timestamp "$dir/slk"
+		# Developer ID, not a development certificate: slk checks the same.
+		codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$dir/slk"
+	fi
 	cp README.md LICENSE "$dir/"
 	chmod 0755 "$dir/slk"
 	chmod 0644 "$dir/README.md" "$dir/LICENSE"
