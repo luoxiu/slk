@@ -32,13 +32,13 @@
 照它帮我装好 slk，再把仓库里的 skills/slk 文件夹装成你的 skill
 ```
 
-**自己装**，用 [mise](https://mise.jdx.dev)：
+**自己装**，用 Homebrew：
 
 ```bash
-mise use -g github:luoxiu/slk@latest
+brew install luoxiu/tap/slk
 ```
 
-不用 mise 的，从 [Releases](https://github.com/luoxiu/slk/releases/latest) 下载对应平台的包，把里面的 `slk` 放进 PATH。
+用 [mise](https://mise.jdx.dev) 的跑 `mise use -g github:luoxiu/slk@latest`。两样都没有，从 [Releases](https://github.com/luoxiu/slk/releases/latest) 下载对应平台的包，把里面的 `slk` 放进 PATH。
 
 **登录一次**，这步要在你自己的终端里跑，macOS 会弹窗要电脑密码：
 
@@ -71,7 +71,7 @@ slk auth test                  # 看到 "ok":true 就好了
 
 | 怎么装的 | 存在哪 | 谁能直接读到 |
 | --- | --- | --- |
-| macOS，mise 或 Releases 的包 | 钥匙串 | 只有 slk |
+| macOS，brew、mise 或 Releases 的包 | 钥匙串 | 只有 slk |
 | Linux，或自己编译的 | `~/.local/share/slk/tokens/` 里的文件 | 以你的身份运行的程序 |
 
 想知道现在是哪种，看 `slk auth test` 里的 `credential_store`。
@@ -92,7 +92,8 @@ export SLK_SAFE_MODE=1
 ## 升级
 
 ```bash
-mise use -g github:luoxiu/slk@latest
+brew update && brew upgrade luoxiu/tap/slk   # 用 brew 装的
+mise use -g github:luoxiu/slk@latest         # 用 mise 装的
 slk --version
 ```
 
@@ -106,14 +107,14 @@ slk --version
 <details>
 <summary>macOS 说程序打不开</summary>
 
-用浏览器下载的包会这样，跑一次 `xattr -d com.apple.quarantine <路径>/slk`。用 mise 装的没有这个问题。
+用浏览器下载的包会这样，跑一次 `xattr -d com.apple.quarantine <路径>/slk`。用 brew、mise 装的没有这个问题。
 
 </details>
 
 <details>
 <summary>能用 <code>brew install slk</code> 吗</summary>
 
-不能。Homebrew 上的是原版 [gammons/slk](https://github.com/gammons/slk)，没有这里的命令。装对了，`slk --version` 里带 `-agent`。
+要写全名：`brew install luoxiu/tap/slk`。官方 Homebrew 里没有 slk，`gammons/tap/slk` 是[原版](https://github.com/gammons/slk)，没有这里的命令。装对了，`slk --version` 里带 `-agent`。
 
 </details>
 

@@ -50,7 +50,7 @@ git diff --stat upstream/main HEAD
 | 文件 | 是什么 |
 | --- | --- |
 | `cmd/slk/agentcmd*.go`、`internal/slack/agentcmd*.go` | agent 命令，全是 fork 自己的文件，上游不碰 |
-| `scripts/agent-release.sh`、`scripts/agent-smoke.sh` | 打 agent 版本的包、拿真 Slack 比新旧两版，见「发版」「怎么验」 |
+| `scripts/agent-release.sh`、`scripts/brew-formula.sh`、`scripts/agent-smoke.sh` | 打 agent 版本的包、生成 Homebrew 的 formula、拿真 Slack 比新旧两版，见「发版」「怎么验」 |
 | `internal/slack/tokenvault*.go`，`auth.go`、`cmd/slk/cleanenv.go`，`cmd/slk/main.go`、`onboarding.go` 里几行，`wiki/Setup.md` 一句 | 登录态存进钥匙串，见第 9 条 |
 | `cmd/slk/main.go` | 3 处插入，见下面第 1 条 |
 | `internal/slack/client.go` | 读循环记断线原因、每 25 秒自己发 WebSocket ping、订阅 thread 的一页拆成 `readThreadSubscriptionsPage`、429 多存一个 `advised`，见第 8 条 |
@@ -191,10 +191,12 @@ scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版�
 2. 跑 `scripts/agent-release.sh v<上游版本>-agent.<N>`，比如这一轮合到上游 0.64，第一版是 `v0.64.0-agent.1`。
    脚本照 `.goreleaser.yaml` 的 ldflags、build tags 和 `-trimpath`，给 darwin（cgo 开，要在 Mac 上跑）、linux（cgo 关）的 arm64、x86_64 各 `go build` 一份，
    darwin 的两份用 Developer ID 签名（没有证书的 Mac 上脚本会停下；identifier 不能改，改了新版就读不到旧版存的登录态），
-   每份和 `README.md`、`LICENSE` 一起打成 `slk_<版本>_<os>_<arm64|x86_64>.tar.gz`，加 `checksums.txt`，放在 `dist/<tag>/`。
+   每份和 `README.md`、`LICENSE` 一起打成 `slk_<版本>_<os>_<arm64|x86_64>.tar.gz`，加 `checksums.txt` 和 Homebrew 用的 `slk.rb`，放在 `dist/<tag>/`。
    `.goreleaser.yaml` 里这些参数要是被上游改了，脚本会停下来，先把脚本对齐再打。
 3. 核一下：四个包的名字和上一版一样，本机那个包里的 `slk --version` 打出新版本号和这次的完整 commit。
 4. 脚本最后打印 `git tag`、`git push origin <tag>`、`gh release create <tag> --verify-tag …` 三条命令，它自己一条都不跑。
    测试和冒烟都过了、Quentin 点了头再跑（见「哪些先问」）。release 正文照以前，一句话说这一版改了什么。
-5. 两台升级：mise 装的 `github:luoxiu/slk`，从 luoxiu/slk 的 GitHub release 拿包，`GITHUB_TOKEN="$(gh auth token)" mise install github:luoxiu/slk@<版本>`，旧版留着。
+5. release 发出来之后更新 Homebrew：脚本打印的最后三条命令，把 `dist/<tag>/slk.rb` 拷进 [luoxiu/homebrew-tap](https://github.com/luoxiu/homebrew-tap) 的 `Formula/`，提交、推 main。
+   漏了这步，`brew upgrade` 的人就停在旧版。要先有 release 再推，不然这中间 `brew install` 会下载失败。formula 要改就改 `scripts/brew-formula.sh`，别直接改 tap。
+6. 两台升级：mise 装的 `github:luoxiu/slk`，从 luoxiu/slk 的 GitHub release 拿包，`GITHUB_TOKEN="$(gh auth token)" mise install github:luoxiu/slk@<版本>`，旧版留着。
    不带 token 时 mise 匿名调 GitHub API，常被限流报 403。升完 Ivy 的 `slk listen` 要换成新版，怎么换、怎么核在 quentin-hq 的 `hq/tasks/ivy-tasks/t3-sync.md`「每周怎么跑」。

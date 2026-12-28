@@ -2,15 +2,17 @@
 
 每台电脑做一次。
 
-1. 装程序。**要装这个 fork，不要 `brew install slk`**：Homebrew 和 gammons 发布的是原版，没有下面这些命令。
+1. 装程序。**要装这个 fork，brew 要写全名 `luoxiu/tap/slk`**：`gammons/tap/slk` 是原版，没有这里的命令。
 
    ```bash
-   # 用 mise（推荐，升级用 mise up）
+   # 有 Homebrew（升级：brew update && brew upgrade luoxiu/tap/slk）
+   brew install luoxiu/tap/slk
+   # 或者用 mise（升级再跑一次这条）
    mise use -g github:luoxiu/slk@latest
-   # 或者从 https://github.com/luoxiu/slk/releases 下载对应平台的包，把里面的 slk 放进 PATH
+   # 都没有，从 https://github.com/luoxiu/slk/releases 下载对应平台的包，把里面的 slk 放进 PATH
    ```
 
-   用浏览器下载的包，macOS 会给程序打上隔离标记、拒绝运行（程序没有经过 Apple 公证），解开后跑一次 `xattr -d com.apple.quarantine <路径>/slk`。用 mise 装的没有这个问题。
+   用浏览器下载的包，macOS 会给程序打上隔离标记、拒绝运行（程序没有经过 Apple 公证），解开后跑一次 `xattr -d com.apple.quarantine <路径>/slk`。用 brew、mise 装的没有这个问题。
 
    装完 `slk --version` 应该带 `-agent` 字样，比如 `slk 0.34.0-agent.1`。
    报 `mise ERROR No version is set for shim: slk`，是装了但没设成全局版本（比如之前只用 `mise exec` 跑过），再跑一次上面的 `mise use -g`。

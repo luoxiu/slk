@@ -7,7 +7,8 @@
 # Builds the commit checked out (HEAD) for darwin and linux, arm64 and
 # x86_64, with the flags .goreleaser.yaml gives its builds; packs each
 # binary with README.md and LICENSE into slk_<version>_<os>_<arch>.tar.gz;
-# writes checksums.txt; and prints the commands that publish them.
+# writes checksums.txt and slk.rb, the Homebrew formula with those checksums
+# (brew-formula.sh); and prints the commands that publish them.
 #
 # It publishes nothing: no tag is made or pushed and no release created.
 # goreleaser cannot be used as is: .goreleaser.yaml is upstream's and
@@ -113,6 +114,7 @@ for t in "${targets[@]}"; do
 done
 
 (cd "$out" && shasum -a 256 ./*.tar.gz | sed 's| \./| |' | sort -k2 >checksums.txt)
+scripts/brew-formula.sh "$tag" "$out/checksums.txt" >"$out/slk.rb"
 
 # The binary this machine runs says what it is.
 host="slk_${version}_$(go env GOHOSTOS)_$(go env GOHOSTARCH | sed 's/amd64/x86_64/')"
@@ -143,4 +145,10 @@ and upgrade both machines (docs/agent-cli/upstream-sync.md):
   git push origin $tag
   gh release create $tag --repo luoxiu/slk --verify-tag --title $tag --notes '<one line: what changed>' \\
     $out/*.tar.gz $out/checksums.txt
+
+Then, once the release is up, Homebrew (a checkout of luoxiu/homebrew-tap):
+
+  cp $out/slk.rb ~/dev/luoxiu/homebrew-tap/Formula/slk.rb
+  git -C ~/dev/luoxiu/homebrew-tap commit -m 'slk $version' Formula/slk.rb
+  git -C ~/dev/luoxiu/homebrew-tap push origin main
 EOF
