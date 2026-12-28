@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Read-only smoke test of a new slk build against real Slack: runs the
-# agent commands Ivy (quentin-hq) and the weekly sync rely on with the
-# installed slk and with the new binary, and compares what they print.
+# read commands with the installed slk and with the new binary, and
+# compares what they print.
 #
 #   scripts/agent-smoke.sh <new-binary> [<old-binary>]
 #
@@ -12,10 +12,10 @@
 #
 # Each command runs with the old binary, then at once with the new one;
 # both outputs are sorted with `jq -S` and compared:
-#   一样          byte for byte the same
-#   只字段一样    same field paths, some values differ (new messages,
+#   same          byte for byte the same
+#   same fields   same field paths, some values differ (new messages,
 #                 counts that moved between the two runs)
-#   字段不同      a field path only one side has; the paths are listed
+#   fields differ a field path only one side has; the paths are listed
 # `listen` runs both binaries side by side for 25 seconds and compares,
 # per event type, the field paths of the lines each one printed; a type
 # only one side printed is a failure unless it is a single event (the two
@@ -25,7 +25,7 @@
 # on this workspace, never from this file. SLK_WORKSPACE picks the
 # workspace when more than one is signed in.
 #
-# Exit 0: every comparison is 一样 or 只字段一样. 1: a field differs, a
+# Exit 0: every comparison is same or same fields. 1: a field differs, a
 # command failed on one side, or printed no JSON. 2: usage. 3: Slack is not
 # signed in on this machine, nothing compared.
 #
@@ -91,26 +91,25 @@ compare() {
 	# A command the new build added: the old one rejects it as unknown.
 	# That is the change itself, not a regression.
 	if [ "$ca" != 0 ] && [ "$cb" = 0 ] && grep -q 'unknown command' "$out/old/$name.err"; then
-		line "$label" "只有新版有（旧版不认这条命令）"
+		line "$label" "only the new one has this command"
 		return
 	fi
 	if [ "$ca" != 0 ] || [ "$cb" != 0 ]; then
-		# ${} keeps bash 3.2 from reading the full-width bracket into the name.
-		line "$label" "失败（退出码 old=${ca} new=${cb}）"
+		line "$label" "failed (exit code old=${ca} new=${cb})"
 		[ "$ca" = 0 ] || detail "old: $(head -c 300 "$out/old/$name.err")"
 		[ "$cb" = 0 ] || detail "new: $(head -c 300 "$out/new/$name.err")"
 		failed=1
 		return
 	fi
 	if ! jq -e . "$a" >/dev/null 2>&1 || ! jq -e . "$b" >/dev/null 2>&1; then
-		line "$label" "不是 JSON"
+		line "$label" "not JSON"
 		failed=1
 		return
 	fi
 	jq -S . "$a" >"$a.sorted"
 	jq -S . "$b" >"$b.sorted"
 	if cmp -s "$a.sorted" "$b.sorted"; then
-		line "$label" "一样"
+		line "$label" "same"
 		return
 	fi
 	field_paths "$a" >"$a.paths"
@@ -118,12 +117,12 @@ compare() {
 	comm -23 "$a.paths" "$b.paths" >"$out/old/$name.only"
 	comm -13 "$a.paths" "$b.paths" >"$out/new/$name.only"
 	if [ ! -s "$out/old/$name.only" ] && [ ! -s "$out/new/$name.only" ]; then
-		line "$label" "只字段一样"
+		line "$label" "same fields"
 		return
 	fi
-	line "$label" "字段不同"
-	list_paths "只在旧版" "$out/old/$name.only"
-	list_paths "只在新版" "$out/new/$name.only"
+	line "$label" "fields differ"
+	list_paths "only in the old one" "$out/old/$name.only"
+	list_paths "only in the new one" "$out/new/$name.only"
 	failed=1
 }
 
@@ -152,7 +151,7 @@ check() {
 run_one new auth "auth" "test"
 if [ "$(cat "$out/new/auth.exit")" = 2 ]; then
 	echo "agent-smoke: Slack is not signed in on this machine ($(head -c 200 "$out/new/auth.err"))." >&2
-	echo "agent-smoke: 真 Slack 没验. Run this on the machine where slk is signed in; do not --add-workspace for it." >&2
+	echo "agent-smoke: Nothing was checked. Run this on the machine where slk is signed in; do not --add-workspace for it." >&2
 	exit 3
 fi
 
@@ -188,7 +187,7 @@ if [ -z "$channel" ]; then
 	echo "agent-smoke: none of the first 15 conversations in channel list has a message from a person" >&2
 	failed=1
 else
-	printf 'channel %s, ts %s, user %s, thread root %s\n\n' "$channel" "$ts" "$user" "${root:-（没有）}" | tee -a "$report"
+	printf 'channel %s, ts %s, user %s, thread root %s\n\n' "$channel" "$ts" "$user" "${root:-(none)}" | tee -a "$report"
 	check "message list --max-body-chars -1 --resolve-users" history \
 		message list "$channel" --max-body-chars -1 --resolve-users
 	if [ -n "$root" ]; then
@@ -230,7 +229,7 @@ listen_paths() {
 ok_listen=1
 for side in old new; do
 	if ! jq -e -s 'length > 0' "$out/$side/listen.jsonl" >/dev/null 2>&1; then
-		line "listen ($side)" "没有输出或不是 JSON lines"
+		line "listen ($side)" "no output, or not JSON lines"
 		detail "$(head -c 300 "$out/$side/listen.err")"
 		failed=1 ok_listen=0
 	fi
@@ -250,9 +249,9 @@ if [ "$ok_listen" = 1 ]; then
 			# starting and stopping a moment apart; more is a binary that
 			# stopped (or started) printing that type.
 			if [ $((n_old + n_new)) -le 1 ]; then
-				line "$label" "只有一边收到 1 条（两边起停差一点，不算失败）"
+				line "$label" "one side got 1 event (they start and stop a moment apart; not a failure)"
 			else
-				line "$label" "只有一边收到"
+				line "$label" "only one side got any"
 				failed=1
 			fi
 			continue
@@ -260,11 +259,11 @@ if [ "$ok_listen" = 1 ]; then
 		comm -23 "$out/old/listen-$t.paths" "$out/new/listen-$t.paths" >"$out/old/listen-$t.only"
 		comm -13 "$out/old/listen-$t.paths" "$out/new/listen-$t.paths" >"$out/new/listen-$t.only"
 		if [ ! -s "$out/old/listen-$t.only" ] && [ ! -s "$out/new/listen-$t.only" ]; then
-			line "$label" "只字段一样"
+			line "$label" "same fields"
 		else
-			line "$label" "字段不同"
-			list_paths "只在旧版" "$out/old/listen-$t.only"
-			list_paths "只在新版" "$out/new/listen-$t.only"
+			line "$label" "fields differ"
+			list_paths "only in the old one" "$out/old/listen-$t.only"
+			list_paths "only in the new one" "$out/new/listen-$t.only"
 			failed=1
 		fi
 	done

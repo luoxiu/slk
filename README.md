@@ -2,154 +2,154 @@
 
 # slk
 
-**给 agent 用的 Slack 命令行**
+**Slack from the command line, for AI agents**
 
-让 Claude Code 这类 agent 读、搜、起草、发 Slack 消息，实时收新消息。
+Let Claude Code and other agents read, search, draft and send Slack messages, and hear new ones as they arrive.
 
-[![release](https://img.shields.io/github/v/release/luoxiu/slk?label=release&color=5b3a8c)](https://github.com/luoxiu/slk/releases/latest) ![macOS 和 Linux](https://img.shields.io/badge/macOS%20%C2%B7%20Linux-444) [![MIT](https://img.shields.io/badge/license-MIT-444)](LICENSE)
+[![release](https://img.shields.io/github/v/release/luoxiu/slk?label=release&color=5b3a8c)](https://github.com/luoxiu/slk/releases/latest) ![macOS and Linux](https://img.shields.io/badge/macOS%20%C2%B7%20Linux-444) [![MIT](https://img.shields.io/badge/license-MIT-444)](LICENSE)
 
-[安装](#安装) · [能做什么](#能做什么) · [安全](#安全) · [升级](#升级) · [常见问题](#常见问题)
+[Install](#install) · [What it does](#what-it-does) · [Security](#security) · [Upgrade](#upgrade) · [FAQ](#faq)
 
-<img src="docs/assets/agent-cli/hero.gif" width="840" alt="跟 agent 说一句「看下 Elena 在问什么，起草个回复」，它用 slk 读完消息，把回复放进 Slack 草稿，人看一眼再点发送">
+<img src="docs/assets/agent-cli/hero.gif" width="840" alt="You ask your agent what Elena is asking. It reads the messages with slk and leaves a reply in your Slack drafts. You look it over and press Send.">
 
 </div>
 
-- **不用建 Slack app。** 用你自己的登录态，你能看到的频道和私信，agent 都能读。
-- **先起草，你来发。** 回复放进 Slack 草稿，你看一眼再点发送。
-- **快。** 搜索一般 1 秒以内，新消息 0.3 秒左右就到（[怎么测的](docs/agent-cli/benchmark.md)）。
-- **每条命令都输出 JSON**，agent 直接用。
+- **No Slack app to create.** It uses your own session, so an agent can read every channel and DM you can.
+- **The agent drafts, you send.** Replies land in your Slack drafts for you to check first.
+- **Fast.** Most searches take under a second, and new messages arrive in about 0.3 seconds ([how we measured](docs/agent-cli/benchmark.md)).
+- **JSON from every command**, ready for an agent to use.
 
 > [!WARNING]
-> slk 走的是 Slack 网页版的内部接口，不是官方 API，可能违反 Slack 的服务条款，要不要用自己判断。
-> 发出去的消息、加的 reaction 都是以你本人的身份。
+> slk uses the internal API of Slack's web app, not the official one. That may violate Slack's terms of service, so decide for yourself whether to use it.
+> Messages and reactions it sends come from you.
 
-## 安装
+## Install
 
-**让 agent 装**，把这句发给它：
+**Have your agent do it.** Send it this:
 
 ```text
-读 https://raw.githubusercontent.com/luoxiu/slk/main/skills/slk/SKILL.md
-照它帮我装好 slk，再把仓库里的 skills/slk 文件夹装成你的 skill
+Read https://raw.githubusercontent.com/luoxiu/slk/main/skills/slk/SKILL.md
+and install slk for me, then add the repo's skills/slk folder as one of your skills
 ```
 
-**自己装**，用 Homebrew：
+**Or do it yourself**, with Homebrew:
 
 ```bash
 brew install luoxiu/tap/slk
 ```
 
-用 [mise](https://mise.jdx.dev) 的跑 `mise use -g github:luoxiu/slk@latest`。两样都没有，从 [Releases](https://github.com/luoxiu/slk/releases/latest) 下载对应平台的包，把里面的 `slk` 放进 PATH。
+With [mise](https://mise.jdx.dev), run `mise use -g github:luoxiu/slk@latest`. With neither, download the package for your platform from [Releases](https://github.com/luoxiu/slk/releases/latest) and put the `slk` inside it on your PATH.
 
-**登录一次**，这步要在你自己的终端里跑，macOS 会弹窗要电脑密码：
+**Then sign in once**, in your own terminal. macOS will ask for your computer's password:
 
 ```bash
-slk --add-workspace            # 从 Slack 桌面版导入，桌面版要登录着
-slk --add-workspace --browser  # 没装桌面版，从浏览器导入
-slk auth test                  # 看到 "ok":true 就好了
+slk --add-workspace            # import from the Slack desktop app, which must be signed in
+slk --add-workspace --browser  # no desktop app: import from your browser
+slk auth test                  # "ok":true means you're set
 ```
 
-## 能做什么
+## What it does
 
-| 想做的事 | 命令 |
+| To do this | Run |
 | --- | --- |
-| 读一整个 thread | `slk message list "<消息链接>"` |
-| 搜消息 | `slk search messages "release" --limit 10` |
-| 看未读 | `slk unreads` |
-| 列自己订阅的 thread | `slk thread list` |
-| 连附件一起读 | `slk message get "<消息链接>" --download-files` |
-| 起草回复，自己点发送 | `slk message draft create "<消息链接>" "正文"` |
-| 直接发 | `slk message send C123 "正文"` |
-| 定时发 | `slk message send C123 "正文" --in 2h` |
-| 看 Later 里存的消息 | `slk later list` |
-| 实时收消息，一行一个 JSON | `slk listen` |
+| Read a whole thread | `slk message list "<message link>"` |
+| Search messages | `slk search messages "release" --limit 10` |
+| See what's unread | `slk unreads` |
+| List the threads you follow | `slk thread list` |
+| Read a message with its files | `slk message get "<message link>" --download-files` |
+| Draft a reply to send yourself | `slk message draft create "<message link>" "text"` |
+| Send right away | `slk message send C123 "text"` |
+| Send later | `slk message send C123 "text" --in 2h` |
+| See what you saved for later | `slk later list` |
+| Get new messages live, one JSON object per line | `slk listen` |
 
-全部命令看 `slk --help`，参数和输出看 [skills/slk](skills/slk/SKILL.md)。
+`slk --help` lists every command. Flags and output are described in [skills/slk](skills/slk/SKILL.md).
 
-## 安全
+## Security
 
-**登录态存在哪**
+**Where your session is stored**
 
-| 怎么装的 | 存在哪 | 谁能直接读到 |
+| How you installed it | Where | What can read it directly |
 | --- | --- | --- |
-| macOS，brew、mise 或 Releases 的包 | 钥匙串 | 只有 slk |
-| Linux，或自己编译的 | `~/.local/share/slk/tokens/` 里的文件 | 以你的身份运行的程序 |
+| macOS, from brew, mise or Releases | The keychain | Only slk |
+| Linux, or built from source | Files in `~/.local/share/slk/tokens/` | Any program running as you |
 
-想知道现在是哪种，看 `slk auth test` 里的 `credential_store`。
+`credential_store` in the output of `slk auth test` tells you which one you have.
 
-**不想让 agent 直接发消息**，给它的环境设上：
+**To stop an agent from sending on its own**, set this in its environment:
 
 ```bash
 export SLK_SAFE_MODE=1
 ```
 
-读消息、建草稿照常，发、改、删、加 reaction 都会被拒绝。
+Reading and creating drafts still work. Sending, editing, deleting and reacting are refused.
 
-**挡不住的**
+**What this doesn't stop**
 
-- 钥匙串只防登录态被拷走。以你的身份运行的程序，还是可以直接调 slk 读写你的 Slack。
-- 安全模式是个环境变量，防的是 agent 手滑。它要是存心去掉，拦不住。
+- The keychain only keeps your session from being copied. Programs running as you can still call slk to read and write your Slack.
+- Safe mode is an environment variable. It stops an agent's mistakes, not one that sets out to remove it.
 
-## 升级
+## Upgrade
 
 ```bash
-brew update && brew upgrade luoxiu/tap/slk   # 用 brew 装的
-mise use -g github:luoxiu/slk@latest         # 用 mise 装的
+brew update && brew upgrade luoxiu/tap/slk   # installed with brew
+mise use -g github:luoxiu/slk@latest         # installed with mise
 slk --version
 ```
 
-手动下载的，去 [Releases](https://github.com/luoxiu/slk/releases/latest) 下新版，换掉旧的 `slk`。每版改了什么也写在那里。
+If you downloaded it yourself, get the new version from [Releases](https://github.com/luoxiu/slk/releases/latest) and replace the old `slk`. Each release says what changed.
 
-- `slk listen` 要是一直开着，升级后重启它，不然跑的还是旧版。
-- 从 0.64.1-agent.6 或更早的版本升上来，macOS 上第一条命令会把登录态搬进钥匙串，不用重新登录。搬完就不能退回旧版了，旧版读不到。
+- Restart `slk listen` after upgrading if you keep it running. Until then it's still the old version.
+- Coming from 0.64.1-agent.6 or earlier on macOS, the first command moves your session into the keychain, with no need to sign in again. After that you can't go back to an older version, because it can't read the keychain.
 
-## 常见问题
+## FAQ
 
 <details>
-<summary>macOS 说程序打不开</summary>
+<summary>macOS says it can't open slk</summary>
 
-用浏览器下载的包会这样，跑一次 `xattr -d com.apple.quarantine <路径>/slk`。用 brew、mise 装的没有这个问题。
+This happens when you download the package with a browser. Run `xattr -d com.apple.quarantine <path>/slk` once. Installing with brew or mise avoids it.
 
 </details>
 
 <details>
-<summary>能用 <code>brew install slk</code> 吗</summary>
+<summary>Does <code>brew install slk</code> work?</summary>
 
-要写全名：`brew install luoxiu/tap/slk`。官方 Homebrew 里没有 slk，`gammons/tap/slk` 是[原版](https://github.com/gammons/slk)，没有这里的命令。装对了，`slk --version` 里带 `-agent`。
-
-</details>
-
-<details>
-<summary>报 <code>keychain is locked</code></summary>
-
-多半是通过 SSH 跑的。到那台电脑的桌面上打开终端再跑，不用重新登录。
+Use the full name: `brew install luoxiu/tap/slk`. Homebrew itself has no slk, and `gammons/tap/slk` is a different program, the terminal client this one grew out of. If you have the right one, `slk --version` includes `-agent`.
 
 </details>
 
 <details>
-<summary>登录失效了</summary>
+<summary>It says <code>keychain is locked</code></summary>
 
-命令退出码是 2，就是没登录或者登录失效，重跑一次 `slk --add-workspace`。
+You're probably running it over SSH. Run it in a terminal on that computer's desktop instead. You don't need to sign in again.
 
 </details>
 
 <details>
-<summary>登了好几个 workspace</summary>
+<summary>My session stopped working</summary>
 
-每条命令加 `--workspace <名字>`，或者在 `~/.config/slk/config.toml` 里写一个默认的：
+Exit code 2 means you're not signed in, or the session expired. Run `slk --add-workspace` again.
+
+</details>
+
+<details>
+<summary>I have more than one workspace</summary>
+
+Add `--workspace <name>` to each command, or set a default in `~/.config/slk/config.toml`:
 
 ```toml
 [general]
 default_workspace = "your-workspace"
 ```
 
-名字用 `slk --list-workspaces` 看，取 SLUG 那一列。
+`slk --list-workspaces` shows the names, in the SLUG column.
 
 </details>
 
-## 和原版的关系
+## Credits
 
-fork 自 [gammons/slk](https://github.com/gammons/slk)，一个 Slack 终端客户端。这里加了给 agent 用的命令，终端界面怎么用看原仓库。
+slk began as a fork of [gammons/slk](https://github.com/gammons/slk), a Slack client for the terminal by Grant Ammons and its contributors. The way it signs in and talks to Slack is built on their work. If you want Slack in your terminal, use theirs.
 
-非官方项目，跟 Slack Technologies, LLC 和 Salesforce, Inc. 没有关系。Slack 是 Slack Technologies, LLC 的商标。
+This is an unofficial project, not affiliated with Slack Technologies, LLC or Salesforce, Inc. Slack is a trademark of Slack Technologies, LLC.
 
-[MIT](LICENSE) © Grant Ammons
+[MIT](LICENSE)

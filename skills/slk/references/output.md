@@ -1,8 +1,8 @@
-# 读命令的输出
+# What the read commands return
 
-## 消息对象
+## Message object
 
-读消息的命令（`message list`、`message get`、`search messages`、`unreads`、`listen`）返回的每条消息都是这个形状，空的字段不出现：
+Every message from `message list`, `message get`, `search messages`, `unreads` and `listen` has this shape. Empty fields are left out:
 
 ```json
 {
@@ -12,7 +12,7 @@
   "latest_reply": "1793932900.000200",
   "channel_id": "C123",
   "author": { "user_id": "U1", "bot_id": "B1", "username": "deploy-bot" },
-  "content": "渲染好的正文（markdown）",
+  "content": "rendered text (markdown)",
   "subtype": "bot_message",
   "edited": true,
   "files": [{ "id": "F1", "name": "a.png", "title": "a.png", "mimetype": "image/png" }],
@@ -21,34 +21,34 @@
 }
 ```
 
-- `content` 已经渲染过：链接是 `[字](url)`，频道是 `#名字`，`:emoji:` 换成了字符，blocks 和转发的消息也展开了。
-  **提到的人是 `@U…` 这种 ID**，要名字就加 `--resolve-users`（`message list` 有）或者 `slk user get <U…>`。
-  发消息的人也只有 ID：`author.username` 只有少数机器人消息带，大多数机器人和真人一样只有 `user_id`（机器人另带 `bot_id`），名字同样从 `referenced_users` 或 `user get` 拿。
-- 正文默认截到 4000 字，截了末尾有 `…`。`--max-body-chars -1` 不截，`--max-body-chars 300` 只要个摘要。
-- `thread_ts` 和 `ts` 一样的是 thread 的根；不一样的是 thread 里的回复。
-  `latest_reply` 是 thread 最新一条回复的 ts，只有根消息有（`message list` 读频道历史时根上就带着）；搜索结果里没有。
-- `reactions` 只在 `--include-reactions` 时有；`permalink` 只在搜索结果里有。
+- `content` is already rendered: links are `[text](url)`, channels are `#name`, `:emoji:` is the character, and blocks and forwarded messages are expanded.
+  **Mentions are IDs like `@U…`.** For names, add `--resolve-users` (on `message list`) or run `slk user get <U…>`.
+  The author is an ID too. Only a few bot messages have `author.username`; most bots, like people, have just `user_id` (bots also have `bot_id`). Get the name from `referenced_users` or `user get`.
+- Text is cut at 4000 characters by default, and ends in `…` when it was. `--max-body-chars -1` doesn't cut, and `--max-body-chars 300` gives a summary.
+- A message whose `thread_ts` equals its `ts` is a thread's root. If they differ, it's a reply.
+  `latest_reply` is the ts of the thread's newest reply. Only roots have it (`message list` includes it when reading channel history); search results don't.
+- `reactions` appears only with `--include-reactions`, and `permalink` only in search results.
 
-## 各条命令
+## Command by command
 
-- `message list`：`{"messages": [...]}`；带 `--resolve-users` 时多一个 `"referenced_users": {"U1": {"id","name","real_name"}}`。
-- `message get`：`{"message": {...}}`。
-- `unreads`：`{"channels": [{"channel_id","channel_name","channel_type","unread_count","mention_count","messages":[...]}], "threads": {"has_unreads": true, "mention_count": 1}}`。
-  `channel_type` 是 `dm`、`mpim`、`channel`、`group`（私有频道）之一，按 `mention_count` 从多到少排。只在 thread 里有新回复的会话不单列，`threads` 告诉你有没有。
-- `search messages`：`{"messages": [...]}`，每条带 `permalink`，thread 里的回复的链接带 `?thread_ts=`。
-  `--after`、`--before` 照 Slack 搜索的 `after:`、`before:`，都不含当天：要今天和昨天的，`--after` 写前天的日期。
-- `thread list`：`{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`，按 `latest_reply` 从新到旧。
-  `--since` 不含等于它的，翻到它就停，断得不久的话一次请求就够。最多 1000 个；`has_more` 为真是被 `--limit` 或 1000 截断了、还有符合的没给全。
-  有 `"incomplete": true` 时，用户已经读过的 thread 可能没列全：没读的超过一页（10 个）时 Slack 只先给没读的，比它们新的读过的看不到。没读的不受影响。重试没用，别当成出错。
-  读到看不懂的数据会报错、退出码 1。翻页那几秒里来了新回复又被删掉的 thread 可能漏掉，一个都不能漏就过几分钟再列一次。
-- `channel list`：`{"channels": [{"id","name","is_channel","is_group","is_im","is_mpim","is_private","is_ext_shared","is_pending_ext_shared","user"}], "next_cursor": "…"}`。私信的 `user` 是对方的 ID，没有下一页时 `next_cursor` 是空字符串。
-  `is_ext_shared` 是跟公司外的人共用的频道（Slack Connect），`is_pending_ext_shared` 是共用还在等批准。Slack 没给时不输出这一格（私信常这样），没有就是不知道，别当成 false。
-- `user get`：`{"id","name","real_name","display_name","email","is_bot","deleted","is_restricted","is_ultra_restricted","is_stranger","tz","image_72"}`。
-  `is_restricted`、`is_ultra_restricted` 是访客，`is_stranger` 是 Slack Connect 的外部人。账号名先比 `name`，比不上再比显示名，显示名重名时报错并列出几个 ID。
-- `--download-files`（`message get`、`message list` 都有）：文件下到 `~/.cache/slk/downloads/<文件 ID>/<文件名>`，文件对象多 `path`（绝对路径）和 `size`；某个没下成写 `download_error`，命令照样成功。
-  只下 `https://files.slack.com` 上的文件，超过 200 MB 的不下，这两种都写 `download_error`，让用户在 Slack 里看。
-  同一个文件下过就直接用，不重下。图片、PDF、日志拿到 `path` 之后用读文件的工具看。
-- `later list`：`{"counts": {"in_progress","archived","completed","total"}, "items": [{"channel_id","channel_name","ts","state","date_saved","date_completed","date_due","message": {...}}]}`。
-  `--state` 是 `in_progress`（默认）、`archived`、`completed`、`all`。消息取不到（删了、没权限）时那一项没有 `message`。
-- `message draft list`：`{"drafts": [{"id","text","destinations":[{"channel_id","thread_ts","broadcast"}],"last_updated_ts","date_created","date_scheduled","file_ids"}]}`，`--all` 连发过的、删过的一起列。定时消息在 Slack 里也是草稿，`date_scheduled` 不为 0 的就是。
-- `message scheduled list`：`{"scheduled_messages": [{"id","channel_id","thread_ts","text","date_scheduled","date_created"}]}`，还没发出去的定时消息，最早要发的在前，`--limit` 默认 20。`date_scheduled` 是发送时间（Unix 秒）。
+- `message list`: `{"messages": [...]}`. With `--resolve-users`, also `"referenced_users": {"U1": {"id","name","real_name"}}`.
+- `message get`: `{"message": {...}}`.
+- `unreads`: `{"channels": [{"channel_id","channel_name","channel_type","unread_count","mention_count","messages":[...]}], "threads": {"has_unreads": true, "mention_count": 1}}`.
+  `channel_type` is `dm`, `mpim`, `channel` or `group` (a private channel). Sorted by `mention_count`, highest first. A conversation whose only news is in a thread isn't listed; `threads` tells you whether there are any.
+- `search messages`: `{"messages": [...]}`, each with a `permalink`. Links to thread replies have `?thread_ts=`.
+  `--after` and `--before` work like `after:` and `before:` in Slack search, and neither includes the day itself. For today and yesterday, pass `--after` the day before yesterday.
+- `thread list`: `{"threads": [{"channel_id","thread_ts","latest_reply","last_read","reply_count"}], "has_more": false}`, newest `latest_reply` first.
+  `--since` excludes a reply at exactly that ts and stops there, so after a short gap one request is enough. At most 1000. `has_more` is true when `--limit` or the 1000 cut off threads that matched.
+  With `"incomplete": true`, threads the user has already read may be missing: when more than a page (10) are unread, Slack returns only the unread ones first, and read threads newer than those don't show. Unread threads aren't affected. Retrying doesn't help, and it isn't an error.
+  Data it can't understand is an error, exit code 1. A thread that gets a new reply which is then deleted, during the few seconds of paging, may be missed. If you can't miss any, list again a few minutes later.
+- `channel list`: `{"channels": [{"id","name","is_channel","is_group","is_im","is_mpim","is_private","is_ext_shared","is_pending_ext_shared","user"}], "next_cursor": "…"}`. For a DM, `user` is the other person's ID. `next_cursor` is an empty string when there are no more pages.
+  `is_ext_shared` is a channel shared with people outside the company (Slack Connect), and `is_pending_ext_shared` is one waiting for approval. When Slack doesn't say (common for DMs), the field is left out. That means unknown, not false.
+- `user get`: `{"id","name","real_name","display_name","email","is_bot","deleted","is_restricted","is_ultra_restricted","is_stranger","tz","image_72"}`.
+  `is_restricted` and `is_ultra_restricted` are guests, and `is_stranger` is someone external through Slack Connect. A username is matched against `name` first, then the display name. If several people share a display name, it fails and lists some of their IDs.
+- `--download-files` (on `message get` and `message list`): files go to `~/.cache/slk/downloads/<file ID>/<file name>`, and each file object gets `path` (absolute) and `size`. One that fails gets `download_error`, and the command still succeeds.
+  Only files on `https://files.slack.com` up to 200 MB are downloaded. Others get `download_error`; ask the user to open them in Slack.
+  A file already downloaded is reused. Open images, PDFs and logs at `path` with whatever tool you read files with.
+- `later list`: `{"counts": {"in_progress","archived","completed","total"}, "items": [{"channel_id","channel_name","ts","state","date_saved","date_completed","date_due","message": {...}}]}`.
+  `--state` is `in_progress` (default), `archived`, `completed` or `all`. An item whose message can't be fetched (deleted, or no access) has no `message`.
+- `message draft list`: `{"drafts": [{"id","text","destinations":[{"channel_id","thread_ts","broadcast"}],"last_updated_ts","date_created","date_scheduled","file_ids"}]}`. `--all` includes sent and deleted ones. Slack stores scheduled messages as drafts too: those have a nonzero `date_scheduled`.
+- `message scheduled list`: `{"scheduled_messages": [{"id","channel_id","thread_ts","text","date_scheduled","date_created"}]}`, messages that haven't gone out yet, soonest first. `--limit` is 20 by default. `date_scheduled` is the send time in Unix seconds.

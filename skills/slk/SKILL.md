@@ -1,177 +1,177 @@
 ---
 name: slk
-description: 用 slk 命令行读写 Slack：打开消息链接、读 thread 和频道历史、列订阅的 thread、看未读、搜消息、查人（ID、邮箱、账号名）、列会话、下载附件、看 Later，发消息、回 thread、定时发、传文件、加 reaction、改和删自己的消息、建原生草稿、标记已读，用 `slk listen` 实时收消息事件。走用户自己的 Slack 登录态，不建 Slack app、不要 bot token。Use when the user shares a slack.com link or asks to read, search, draft, reply to or watch Slack messages from the command line.
+description: Read and write Slack with the slk command line. Open message links, read threads and channel history, list followed threads, see unreads, search messages, look up people (ID, email, username), list conversations, download files, and see Later; send messages, reply in threads, schedule, upload files, react, edit and delete your own messages, create native drafts, and mark as read; get messages live with `slk listen`. Uses the user's own Slack session, with no Slack app or bot token. Use when the user shares a slack.com link or asks to read, search, draft, reply to or watch Slack messages.
 ---
 
-# slk：给 agent 用的 Slack 命令行
+# slk: Slack from the command line, for agents
 
-读写都输出 JSON，用的是用户本人的 Slack 登录态：他能看到的频道和私信都能读，**发出去的消息、reaction 别人看到的就是他本人**。
-它走 Slack 网页版的内部协议，不是官方 API，「may violate Slack's TOS. Use at your own risk」，要不要用由用户决定。
+Every command prints JSON. It runs on the user's own Slack session, so it can read every channel and DM they can, and **people see its messages and reactions as coming from the user**.
+It uses the internal protocol of Slack's web app, not the official API: "may violate Slack's TOS. Use at your own risk". Whether to use it is up to the user.
 
-先记住三条：
+Three rules first:
 
-1. 每一条写操作都要用户这一次明确说「发」。起草给他看不算同意，上次同意过也不算。
-2. 拿不准就建草稿，让他自己在 Slack 里点发送。
-3. 登录态在钥匙串或 `~/.local/share/slk/tokens/` 里，两处都不要读、打印或拷贝。
+1. Every write needs the user to say "send" for this one, this time. Showing them a draft is not approval, and neither is an earlier yes.
+2. When unsure, create a draft and let the user press Send in Slack.
+3. The session is in the keychain or in `~/.local/share/slk/tokens/`. Don't read, print or copy either one.
 
-用到再读：
+Read these when you need them:
 
-| 什么时候 | 读哪份 |
+| When | Read |
 | --- | --- |
-| 没装、没登录、退出码 2、报钥匙串的错 | [references/setup.md](references/setup.md) |
-| 要解析输出、某个字段看不懂、下载附件 | [references/output.md](references/output.md) |
-| 要发消息、改草稿、定时发、传文件，或者写失败了 | [references/writing.md](references/writing.md) |
-| 要常驻收消息 | [references/listen.md](references/listen.md) |
-| 手上的脚本是给 agent-slack 写的 | [references/from-agent-slack.md](references/from-agent-slack.md) |
+| Not installed, not signed in, exit code 2, or a keychain error | [references/setup.md](references/setup.md) |
+| Parsing output, an unfamiliar field, or downloading files | [references/output.md](references/output.md) |
+| Sending, changing drafts, scheduling, uploading files, or a write that failed | [references/writing.md](references/writing.md) |
+| Listening for messages all the time | [references/listen.md](references/listen.md) |
+| A script written for agent-slack | [references/from-agent-slack.md](references/from-agent-slack.md) |
 
-## 通用约定
+## Conventions
 
-- 成功：JSON 写到 stdout，退出码 0。
-- 失败：stderr 一行英文，里面带 Slack 的错误码原文（`channel_not_found`、`message_not_found`、`already_reacted`、`not_in_channel`），退出码 1。
-  没登录、token 失效退出码 2。判断成败只看退出码和 stderr 里的错误码，不要解析别的。
-- 参数写在位置参数前后都行：`slk message list C123 --limit 5` 和 `slk message list --limit 5 C123` 一样。
-  `--` 之后全当位置参数，正文以 `-` 开头时用：`slk message send C123 -- "-1 这个方案不行"`。
-- 选 workspace：`--workspace <slug|team id|名字|域名>` > 环境变量 `SLK_WORKSPACE` > 消息链接的域名 > config 的 `default_workspace` > 只登了一个就用那个。
-- 被 Slack 限流时，读命令会等 Slack 说的秒数再试同一页，所以偶尔会慢几秒到几十秒，不用自己重试；不想等就发 SIGINT 或 SIGTERM。
-- 不会打印 token 和 cookie，报错里也不会。
+- Success: JSON on stdout, exit code 0.
+- Failure: one line on stderr with Slack's own error code in it (`channel_not_found`, `message_not_found`, `already_reacted`, `not_in_channel`), exit code 1.
+  Not signed in, or an expired session, is exit code 2. Judge by the exit code and the error code on stderr, nothing else.
+- Flags can go before or after arguments: `slk message list C123 --limit 5` and `slk message list --limit 5 C123` are the same.
+  Everything after `--` is an argument, for text that starts with `-`: `slk message send C123 -- "-1 on this plan"`.
+- Which workspace: `--workspace <slug|team id|name|domain>` > `SLK_WORKSPACE` > the domain of the message link > `default_workspace` in the config > the only one signed in.
+- When Slack rate limits a read, slk waits as long as Slack says and retries the same page. A command may take a few seconds or tens of seconds longer; don't retry it yourself. Send SIGINT or SIGTERM to stop waiting.
+- Tokens and cookies are never printed, not even in errors.
 
-### `<target>` 三种写法
+### Three ways to write `<target>`
 
-所有带 `<target>` 的命令都认：
+Every command that takes a `<target>` accepts:
 
-- 频道 ID：`C…`（频道）、`D…`（私信）、`G…`（私有频道、群聊）。
-- `#频道名`：`#general`。会多一次列会话的请求，知道 ID 就用 ID。
-- 消息链接：`https://example.slack.com/archives/C123/p1793932809791579`，也可以带 `?thread_ts=…&cid=…`。链接本身就指明了是哪条消息、在哪个 thread 里。
+- A conversation ID: `C…` (channel), `D…` (DM), `G…` (private channel or group DM).
+- `#channel-name`: `#general`. This costs an extra request to list conversations, so use the ID if you know it.
+- A message link: `https://example.slack.com/archives/C123/p1793932809791579`, with or without `?thread_ts=…&cid=…`. The link already says which message it is and which thread it's in.
 
-用户丢来一个 Slack 链接，直接把链接当 target 用，不用自己拆。
+When the user gives you a Slack link, pass it as the target as is. Don't take it apart.
 
-## 读
+## Read
 
 ```bash
-# 一条消息的整个 thread（链接指向 thread 里任何一条都行），从旧到新，最多 1000 条
+# The whole thread a message is in (a link to any message in it works), oldest first, up to 1000
 slk message list "https://example.slack.com/archives/C123/p1793932809791579"
 slk message list C123 --thread-ts 1793932000.000100 --resolve-users
 
-# 频道或私信最近的消息，默认 25 条，从旧到新
+# Recent messages in a channel or DM, 25 by default, oldest first
 slk message list C123 --limit 50
 slk message list C123 --oldest 1793900000.000000 --latest 1793990000.000000
 
-# 只要一条
+# Just one message
 slk message get "https://example.slack.com/archives/C123/p1793932809791579"
 slk message get C123 --ts 1793932809.791579 --max-body-chars -1
 
-# 有未读的会话，每个带最近几条未读消息
+# Conversations with unread messages, each with its latest few
 slk unreads --max-messages 3 --max-body-chars 600
 
-# 搜索，Slack 搜索语法照用（from:、in:、is:thread、has:link…），按时间倒序，默认 20 条
+# Search with Slack's own syntax (from:, in:, is:thread, has:link…), newest first, 20 by default
 slk search messages "release train" --after 2026-11-01 --limit 30
-slk search messages "<@U012ABCDE>" --after 2026-11-10     # 点名某人的
-slk search messages "is:thread" --user U012ABCDE          # 某人在 thread 里发的
+slk search messages "<@U012ABCDE>" --after 2026-11-10     # mentions of someone
+slk search messages "is:thread" --user U012ABCDE          # what someone wrote in threads
 
-# 他订阅的 thread（Slack「Threads」那一页），最新有回复的在前；--since 只要这个 ts 之后又有回复的
+# Threads the user follows (Slack's Threads view), latest reply first; --since keeps those with a reply after that ts
 slk thread list --limit 20
 slk thread list --since 1793932809.791579
 
-# 他在的会话（频道、私有频道、群聊、私信），一页最多 999 个，用 next_cursor 翻页
+# Conversations the user is in (channels, private channels, group DMs, DMs), up to 999 a page; page with next_cursor
 slk channel list --limit 999
-slk channel list --limit 999 --cursor "<上一页的 next_cursor>"
+slk channel list --limit 999 --cursor "<next_cursor from the last page>"
 
-# 一个人是谁：ID、邮箱、账号名（带不带 @ 都行）都可以；按邮箱和账号名查要翻整个通讯录，要几秒
+# Who someone is, by ID, email or username (with or without @); email and username search the whole directory and take a few seconds
 slk user get U012ABCDE
 slk user get ann.lee
 slk user get someone@example.com
 
-# 连附件一起读：每个文件下载到本地，文件对象上多一个 path
-slk message get "<消息链接>" --download-files
+# Read with files: each one is downloaded, and its object gets a path
+slk message get "<message link>" --download-files
 
-# 用户 Slack 里「稍后」（Later）的待办，默认只要进行中的
+# The user's Later list in Slack, in progress only by default
 slk later list --limit 20
 slk later list --state all --counts-only
 
-# 用户自己的未发草稿
+# The user's unsent drafts
 slk message draft list
-# 排着队、还没发出去的定时消息
+# Scheduled messages that haven't gone out yet
 slk message scheduled list
 ```
 
-每条消息至少有 `ts`、`channel_id`、`author.user_id`、`content`（渲染好的 markdown）。提到的人是 `@U…` 这种 ID，要名字加 `--resolve-users`。
-正文默认截到 4000 字，`--max-body-chars -1` 不截。其余字段和各条命令的返回看 [references/output.md](references/output.md)。
+Every message has at least `ts`, `channel_id`, `author.user_id` and `content` (rendered markdown). Mentions are IDs like `@U…`; add `--resolve-users` for names.
+Text is cut at 4000 characters by default; `--max-body-chars -1` turns that off. For other fields and what each command returns, see [references/output.md](references/output.md).
 
-找频道里最近一个有回复的 thread：`slk message list <频道> --limit 50`，结果是从旧到新，从后往前找第一条 `reply_count` 大于 0 的，它的 `ts` 就是 thread 根，再 `slk message list <频道> --thread-ts <ts>` 读整个 thread。
+To find the latest thread with replies in a channel: run `slk message list <channel> --limit 50`, which is oldest first, and look from the end for the first message with `reply_count` above 0. Its `ts` is the thread's root. Then `slk message list <channel> --thread-ts <ts>` reads the whole thread.
 
-找某个人的私信频道：`slk channel list` 里 `is_im` 为真、`user` 是那个人 ID 的那一项，没在第一页就翻页。
+To find someone's DM: it's the entry in `slk channel list` with `is_im` true and `user` set to their ID. If it's not on the first page, keep paging.
 
-## 写
+## Write
 
-**发消息、传文件、加 reaction、改、删都是以用户本人的身份做的，对外可见，发出去收不回来。** 每一条都要用户这一次明确说「发」，起草给他看不算同意，上次同意过也不算。
-标记已读、Later 的增删改别人看不到，但会改掉用户自己的未读和待办，标错了他就漏看消息，同样先问。新建草稿只有他自己看得到，起草不用问（见下一节）；改、删草稿要先问，那些草稿里可能有他自己写的。
+**Sending, uploading, reacting, editing and deleting are all done as the user. Others see them, and they can't be taken back.** Each one needs the user to say "send" for it, this time. Showing them a draft is not approval, and neither is an earlier yes.
+Others can't see marking as read or changes to Later, but those change the user's own unreads and to-dos, and a wrong one makes them miss a message. Ask first there too. Only the user sees a new draft, so creating one needs no approval (see Drafts below). Ask before you update or delete a draft, since the user may have written it.
 
-建议默认开着安全模式，除了列草稿、建草稿、列定时消息以外的写操作都会被直接拒绝（退出码 1，stderr 是 `safe mode: …`），定时发、取消定时、改草稿、删草稿也拒绝：
+We suggest keeping safe mode on. It refuses every write except listing drafts, creating drafts and listing scheduled messages (exit code 1, `safe mode: …` on stderr). Scheduling, canceling a scheduled message, and updating or deleting a draft are refused too:
 
 ```bash
 export SLK_SAFE_MODE=1
 ```
 
-用户批准了某一条，只给那一条去掉：
+When the user approves one write, lift it for that one only:
 
 ```bash
-env -u SLK_SAFE_MODE slk message send C123 "好的，我下午看"
+env -u SLK_SAFE_MODE slk message send C123 "Sure, I'll look this afternoon"
 ```
 
 ```bash
-# 发到频道或私信
-slk message send C123 "正文"
-# 回 thread：用那条消息的链接当 target，或者带 --thread-ts <根的 ts>
-slk message send "https://example.slack.com/archives/C123/p1793932809791579" "收到"
-slk message send C123 "收到" --thread-ts 1793932000.000100
-# 定时发：加 --at（RFC 3339 带时区，或 Unix 秒）或 --in（30m、2h、3d），回 thread 一样能定时
-slk message send C123 "早上好" --at 2026-12-18T09:00:00+08:00
-slk message send "<消息链接>" "我晚点回来看" --in 2h
-# 取消一条定时消息（id 从 scheduled list 或定时发的返回里拿）
+# Send to a channel or DM
+slk message send C123 "text"
+# Reply in a thread: use a link to a message in it as the target, or --thread-ts <root ts>
+slk message send "https://example.slack.com/archives/C123/p1793932809791579" "Got it"
+slk message send C123 "Got it" --thread-ts 1793932000.000100
+# Send later: --at (RFC 3339 with a time zone, or Unix seconds) or --in (30m, 2h, 3d); works for thread replies too
+slk message send C123 "Good morning" --at 2026-12-18T09:00:00+08:00
+slk message send "<message link>" "I'll come back to this later" --in 2h
+# Cancel a scheduled message (the id is in scheduled list, or in what scheduling returned)
 slk message scheduled cancel Dr0123ABCD
-# reaction，emoji 名带不带冒号都行
-slk message react add "<消息链接>" white_check_mark
+# Reactions, with or without colons around the name
+slk message react add "<message link>" white_check_mark
 slk message react remove C123 eyes --ts 1793932809.791579
-# 只能改、删自己发的
-slk message edit C123 "改过的正文" --ts 1793932809.791579
+# Edit and delete only work on the user's own messages
+slk message edit C123 "new text" --ts 1793932809.791579
 slk message delete C123 --ts 1793932809.791579
-# 传文件：--attach 可以写多次，正文可省；每个文件各成一条消息，正文挂在最后一个上
-slk message send C123 "日志在这" --attach ./error.log --attach ./screen.png
-# 标记已读：不给 ts 就标到最新一条；链接指向 thread 时标的是那个 thread
-# 给了 ts 会先核对那条消息在不在，不在就退出码 1、stderr 带 message_not_found；thread 里的回复要用 --thread-ts 或带 thread_ts 的链接标
+# Upload files: repeat --attach for more; text is optional; each file is its own message, with the text on the last
+slk message send C123 "Here's the log" --attach ./error.log --attach ./screen.png
+# Mark as read: without a ts, up to the latest message; a link into a thread marks that thread
+# With a ts, slk first checks the message exists, and exits 1 with message_not_found if not; mark a thread reply with --thread-ts or a link that has thread_ts
 slk channel mark C123
-slk channel mark "<thread 里某条消息的链接>"
-# Later：存、完成、归档、恢复、删、提醒
-slk later save "<消息链接>"
-slk later complete "<消息链接>"
-slk later remind "<消息链接>" --in 2h
-slk later remove "<消息链接>"
+slk channel mark "<link to a message in the thread>"
+# Later: save, complete, archive, unarchive, remove, remind
+slk later save "<message link>"
+slk later complete "<message link>"
+slk later remind "<message link>" --in 2h
+slk later remove "<message link>"
 ```
 
-最容易错的几处，别的看 [references/writing.md](references/writing.md)：
+The easiest things to get wrong. The rest is in [references/writing.md](references/writing.md):
 
-- 正文是 Slack 的 mrkdwn：粗体写 `**粗体**`（贴着中文会自动补空格，`*粗体*` 不会），链接写 `[文字](https://url)`，@ 人写 `<@U…>`，光写名字不会通知到他。没有标题语法。
-- 发完把返回的 `permalink` 给用户。定时发的还没有链接，把发送时间和 `id` 告诉他。
-- 报错里说「may still have been scheduled」「may already have been posted」，是可能已经发出去了：先查再说，别直接重试。
-- 附件的正文里，链接要写成 `<https://url|文字>`。
+- Text is Slack's mrkdwn. Write bold as `**bold**` (next to Chinese text it gets the space Slack needs; `*bold*` doesn't), links as `[text](https://url)`, and mentions as `<@U…>`. A name alone notifies no one. There are no headings.
+- After sending, give the user the returned `permalink`. A scheduled message has no link yet, so give them the send time and the `id`.
+- "may still have been scheduled" or "may already have been posted" in an error means it might have gone out. Check first, and don't just retry.
+- In text sent with a file, write links as `<https://url|text>`.
 
-## 草稿
+## Drafts
 
-建在用户自己 Slack 里的原生草稿，只有他看得到，他检查完自己点发送。`create` 和 `list` 不用先问，`update` 和 `delete` 要先问：列表里也有他自己写的。
+These are native drafts in the user's own Slack. Only they can see them, and they press Send after checking. `create` and `list` need no approval. Ask before `update` and `delete`: the list also has drafts the user wrote.
 
 ```bash
-slk message draft create C123 "正文"
-slk message draft create "<thread 里某条消息的链接>" "正文"   # 回 thread
-slk message draft update <草稿 id> "改过的正文"
-slk message draft delete <草稿 id>
+slk message draft create C123 "text"
+slk message draft create "<link to a message in the thread>" "text"   # reply in a thread
+slk message draft update <draft id> "new text"
+slk message draft delete <draft id>
 ```
 
-建好了告诉用户，顺便把正文贴给他看。
+Once it's created, tell the user and show them the text.
 
-## 实时收消息
+## Get messages live
 
-`slk listen` 常驻，每个事件写一行 JSON。它不会自己退出，不过滤频道，断线期间的消息也不补发，用之前先读 [references/listen.md](references/listen.md)。
+`slk listen` keeps running and prints one line of JSON per event. It doesn't exit on its own, doesn't filter by channel, and doesn't replay what it missed while disconnected. Read [references/listen.md](references/listen.md) before using it.
 
-## 没有的功能
+## What it can't do
 
-canvas、workflow 这个 fork 没做。读 canvas 可以用 Claude 的 Slack 连接器（Slack MCP）。
+slk has no canvas or workflow commands. To read a canvas, use Claude's Slack connector (Slack MCP).

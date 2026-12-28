@@ -1,22 +1,19 @@
 #!/usr/bin/env bash
-# Package an agent release of luoxiu/slk (the fork with the agent
-# commands) on this machine, the way v0.34.0-agent.3 to .5 were made.
+# Package a release of slk on this machine.
 #
-#   scripts/agent-release.sh v0.64.0-agent.1
+#   scripts/agent-release.sh v0.65.0-agent.1
 #
 # Builds the commit checked out (HEAD) for darwin and linux, arm64 and
-# x86_64, with the flags .goreleaser.yaml gives its builds; packs each
-# binary with README.md and LICENSE into slk_<version>_<os>_<arch>.tar.gz;
-# writes checksums.txt and slk.rb, the Homebrew formula with those checksums
-# (brew-formula.sh); and prints the commands that publish them.
+# x86_64; packs each binary with README.md and LICENSE into
+# slk_<version>_<os>_<arch>.tar.gz; writes checksums.txt and slk.rb, the
+# Homebrew formula with those checksums (brew-formula.sh); and prints the
+# commands that publish them.
 #
 # It publishes nothing: no tag is made or pushed and no release created.
-# goreleaser cannot be used as is: .goreleaser.yaml is upstream's and
-# releases to gammons/slk and its Homebrew tap.
 #
-# darwin builds with cgo (the macOS clipboard needs it), so they need a
-# Mac with Xcode's command line tools; linux builds without cgo, as
-# .goreleaser.yaml says, and cross-compiles from anywhere.
+# darwin builds with cgo (the keychain needs it), so they need a Mac with
+# Xcode's command line tools; linux builds without cgo and cross-compiles
+# from anywhere.
 #
 # The darwin binaries are signed with a Developer ID and the hardened
 # runtime: only such a build keeps the Slack login in the keychain, and the
@@ -29,31 +26,20 @@
 set -euo pipefail
 
 usage() {
-	echo "usage: scripts/agent-release.sh <tag>   e.g. v0.64.0-agent.1" >&2
+	echo "usage: scripts/agent-release.sh <tag>   e.g. v0.65.0-agent.1" >&2
 	exit 2
 }
 
 [ $# -eq 1 ] || usage
 tag=$1
 [[ $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?$ ]] || {
-	echo "agent-release: $tag is not a version tag like v0.64.0-agent.1" >&2
+	echo "agent-release: $tag is not a version tag like v0.65.0-agent.1" >&2
 	exit 2
 }
 version=${tag#v}
 
 root=$(git rev-parse --show-toplevel)
 cd "$root"
-
-# The build flags below mirror .goreleaser.yaml's builds. Stop if that
-# file no longer has them, so a release never drifts from upstream's.
-for want in '- goolm' '- sqlite_fts5' '- -trimpath' '- -s -w' \
-	'-X main.version={{.Version}}' '-X main.commit={{.Commit}}' '-X main.date={{.Date}}' \
-	'CGO_ENABLED=1' 'CGO_ENABLED=0'; do
-	if ! grep -qF -- "$want" .goreleaser.yaml; then
-		echo "agent-release: .goreleaser.yaml no longer has '$want'; bring this script in line with its builds first" >&2
-		exit 1
-	fi
-done
 
 if ! git diff --quiet HEAD --; then
 	echo "agent-release: the working tree has uncommitted changes; a release is built from a commit" >&2
@@ -99,7 +85,7 @@ for t in "${targets[@]}"; do
 	dir="$stage/$name"
 	mkdir -p "$dir"
 	CGO_ENABLED=$cgo GOOS=$goos GOARCH=$goarch \
-		go build -tags goolm,sqlite_fts5 -trimpath -ldflags "$ldflags" -o "$dir/slk" ./cmd/slk
+		go build -trimpath -ldflags "$ldflags" -o "$dir/slk" ./cmd/slk
 	if [ "$goos" = darwin ]; then
 		codesign --force --sign "$identity" --identifier "$identifier" --options runtime --timestamp "$dir/slk"
 		# Developer ID, not a development certificate: slk checks the same.
@@ -108,7 +94,7 @@ for t in "${targets[@]}"; do
 	cp README.md LICENSE "$dir/"
 	chmod 0755 "$dir/slk"
 	chmod 0644 "$dir/README.md" "$dir/LICENSE"
-	# Flat, as goreleaser packs it: slk, README.md, LICENSE at the top.
+	# Flat: slk, README.md, LICENSE at the top.
 	# COPYFILE_DISABLE keeps macOS's ._ metadata files out.
 	COPYFILE_DISABLE=1 tar -czf "$out/$name.tar.gz" -C "$dir" slk README.md LICENSE
 done
@@ -132,14 +118,14 @@ cat "$out/checksums.txt"
 
 branch_note=""
 if [ "$(git rev-parse -q --verify origin/main || true)" != "$commit" ]; then
-	branch_note="  # HEAD is not origin/main: release from main once the change is merged"
+	branch_note="  # HEAD is not origin/main: release from main"
 fi
 
 cat <<EOF
 
-Nothing has been published. Once the merge passes the tests and the real
-Slack smoke (scripts/agent-smoke.sh), ask Quentin, then publish with these
-and upgrade both machines (docs/agent-cli/upstream-sync.md):
+Nothing has been published. Once the tests and the smoke test against the
+real Slack (scripts/agent-smoke.sh) pass, ask the owner, then publish with
+these (docs/agent-cli/maintaining.md):
 
   git tag $tag $commit$branch_note
   git push origin $tag
