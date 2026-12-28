@@ -55,7 +55,7 @@ git diff --stat upstream/main HEAD
 | `internal/slack/drafts.go` | `listDrafts` 多一个 `activeOnly` 参数，见第 3 条 |
 | `internal/slack/mrkdwn/cjk_url.go`、`cjk_url_test.go`，`parser.go` 里 3 行 | 中文旁边的 URL，见第 4 条 |
 | `internal/slack/mrkdwn/convert_test.go`、`internal/ui/messages/blockkit/richtext_mrkdwn_user_test.go` | 改了上游 3 个测试用例的期望，见第 4 条 |
-| `skills/slk/SKILL.md`、`docs/agent-cli/`、`docs/superpowers/specs/2026-11-12-agent-cli-design.md` | 文档 |
+| `README.md`、`skills/slk/SKILL.md`、`docs/agent-cli/`、`docs/superpowers/specs/2026-11-12-agent-cli-design.md` | 文档 |
 
 多出别的文件，就是这一轮合的时候带进了不该有的改动，先查清楚再推。
 
@@ -104,7 +104,7 @@ git diff --stat upstream/main HEAD
    `TestAgentBodyBoldsInMrkdwn` 拿上游的 `mrkdwn.Convert` 核转出来的确实是粗体：上游改了粗体的边界规则或者又换了输入格式，它会挂。
    挂了就改 `agentBody`，`skills/slk/SKILL.md` 的「正文格式」一节和设计文档一起改；agent 看得见的变化 PR 里要写出来。
 
-7. `AGENTS.md`、`README.md`、CI、`.goreleaser.yaml`、`Makefile`：fork 不改，冲突一律取上游的。
+7. `AGENTS.md`、CI、`.goreleaser.yaml`、`Makefile`：fork 不改，冲突一律取上游的。`README.md` 反过来，一律取 fork 的：它只讲命令行，不讲终端界面。
 
 8. `internal/slack/client.go`。fork 改了四块，用它们的代码在 `internal/slack/agentcmd_listen.go`、`agentcmd_read.go`、`agentcmd_post.go`：
    - `StartWebSocket` 里记断线原因：`Client` 多一个 `wsTrace` 字段，建连接时 `newWSTrace()`，pong、ping 处理函数和读到消息的地方各调一次 `trace.frame()`，`ReadMessage` 报错的分支调一次 `trace.end(err)`。
