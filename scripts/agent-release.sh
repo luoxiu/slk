@@ -136,9 +136,8 @@ fi
 cat <<EOF
 
 Nothing has been published. Once the merge passes the tests and the real
-Slack smoke (scripts/agent-smoke.sh), publish with these and upgrade both
-machines; Quentin's standing approval (2026-12-17) covers pushing main, the
-tag, the release and the upgrade (docs/agent-cli/upstream-sync.md):
+Slack smoke (scripts/agent-smoke.sh), ask Quentin, then publish with these
+and upgrade both machines (docs/agent-cli/upstream-sync.md):
 
   git tag $tag $commit$branch_note
   git push origin $tag

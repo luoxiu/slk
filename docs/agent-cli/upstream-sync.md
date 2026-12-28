@@ -1,7 +1,9 @@
-# 每周同步上游
+# 维护：验证、发版、从上游拿东西
 
 luoxiu/slk 是 gammons/slk 的 fork，多出来的只有 agent 用的 JSON 命令（`slk message …`、`slk unreads`、`slk listen` 这些）和它们的文档。
-上游每周都在动，这一页是每周那一轮照着跑的步骤：怎么合、哪几块常冲突、怎么验、哪些直接做、怎么发版。
+
+**平时不跟上游**：上游做的是终端界面，改动多，这里只用自己加的命令。Slack 改了接口、命令坏了，先在这里修；真要上游的某个修复，再照「一轮怎么跑」合一次。
+只是改了东西要发版，直接看「怎么验」和「发版」。
 
 第一次照这套合是 2026-12-17，把 fork 从 0.34 合到上游 0.64（`f03e6f36`），一次合进 329 个提交。
 
@@ -31,13 +33,13 @@ git commit   # merge 提交，说明里写上游合到哪个版本、解了哪�
 git push -u origin HEAD
 ```
 
-再跑「怎么验」最后那段真 Slack 冒烟。测试和冒烟都过了，就把这个分支快进进 main，接着照「发版」发版（见「哪些直接做」）：
+再跑「怎么验」最后那段真 Slack 冒烟。测试和冒烟都过了，问过 Quentin，再把这个分支快进进 main，接着照「发版」发版：
 
 ```sh
 git push origin HEAD:main   # 只能快进；被拒说明 main 这期间动过，先 merge origin/main、再验一遍
 ```
 
-解不动（比如上游把某块整个重写了，不确定 fork 的行为怎么保住）就 `git merge --abort`，在报告里写卡在哪个文件、为什么，不硬合。
+解不动（比如上游把某块整个重写了，不确定 fork 的行为怎么保住）就 `git merge --abort`，说清卡在哪个文件、为什么，不硬合。
 
 最后核一遍 fork 相对上游多出来的东西，应该只有下面这些：
 
@@ -55,7 +57,7 @@ git diff --stat upstream/main HEAD
 | `internal/slack/drafts.go` | `listDrafts` 多一个 `activeOnly` 参数，见第 3 条 |
 | `internal/slack/mrkdwn/cjk_url.go`、`cjk_url_test.go`，`parser.go` 里 3 行 | 中文旁边的 URL，见第 4 条 |
 | `internal/slack/mrkdwn/convert_test.go`、`internal/ui/messages/blockkit/richtext_mrkdwn_user_test.go` | 改了上游 3 个测试用例的期望，见第 4 条 |
-| `README.md`、`skills/slk/SKILL.md`、`docs/agent-cli/`、`docs/superpowers/specs/2026-11-12-agent-cli-design.md` | 文档 |
+| `README.md`、`skills/slk/`、`docs/agent-cli/`、`docs/assets/agent-cli/`、`docs/superpowers/specs/2026-11-12-agent-cli-design.md` | 文档 |
 
 多出别的文件，就是这一轮合的时候带进了不该有的改动，先查清楚再推。
 
@@ -174,12 +176,11 @@ scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版�
 | 2026-12-17 | `t3/upstream-sync-agent-scheduled-send` 022f5c3f | as0，`SLK_SAFE_MODE=1` | `auth test`、`unreads`、`message list` 频道、`message list --thread-ts`（45 条）、`draft list`、`scheduled list`、`later list` 都退出码 0、出 JSON；频道和 thread 的 ts 跟装着的 agent.5 一模一样；`listen` 30 秒收到 6 行 |
 | 2026-12-21 | `sync/upstream-2026-12-21` d3629319（上游 v0.64.1） | as0，`scripts/agent-smoke.sh` | 退出码 0：`auth test`、`channel list`（含 `--cursor`）、`message list` 三种、`message get`、`user get`、`unreads`、`draft list`、`scheduled list`、`later list` 两版一样；`listen` 25 秒只字段一样。发了 `v0.64.1-agent.1` |
 
-## 哪些直接做
+## 哪些先问
 
-- 合完、「怎么验」的测试全过、冒烟过，就直接推 main、打 tag、发版、两台升级，不再等 Quentin 点头（他 2026-12-17 给的长期授权）。
-  冒烟没跑成（as0 不在线、真 Slack 没验）不算过：停在推完分支，报告里写明卡在哪。
+- 推 main、打 tag、发版，每次都先问 Quentin。测试没过、冒烟没跑成（真 Slack 没验）的不问，先弄好。
 - 不对真 Slack 做任何别人看得见的写。
-- `skills/slk/SKILL.md` 在这个仓库里改；发完版在 quentin-hq 跑 `bun hq/scripts/skills.mjs update slk` 把它更新过去。
+- skill 在这个仓库的 `skills/slk/` 里改：每次都要用的放 `SKILL.md`，用到才查的放 `references/`；发完版在 quentin-hq 跑 `bun hq/scripts/skills.mjs update slk` 把它更新过去。
 
 ## 发版
 
@@ -194,6 +195,6 @@ scripts/agent-smoke.sh /tmp/slk-sync        # 第二个参数可以指定旧版�
    `.goreleaser.yaml` 里这些参数要是被上游改了，脚本会停下来，先把脚本对齐再打。
 3. 核一下：四个包的名字和上一版一样，本机那个包里的 `slk --version` 打出新版本号和这次的完整 commit。
 4. 脚本最后打印 `git tag`、`git push origin <tag>`、`gh release create <tag> --verify-tag …` 三条命令，它自己一条都不跑。
-   测试和冒烟都过了就照着跑（见「哪些直接做」）。release 正文照以前，一句话说这一版改了什么。
+   测试和冒烟都过了、Quentin 点了头再跑（见「哪些先问」）。release 正文照以前，一句话说这一版改了什么。
 5. 两台升级：mise 装的 `github:luoxiu/slk`，从 luoxiu/slk 的 GitHub release 拿包，`GITHUB_TOKEN="$(gh auth token)" mise install github:luoxiu/slk@<版本>`，旧版留着。
    不带 token 时 mise 匿名调 GitHub API，常被限流报 403。升完 Ivy 的 `slk listen` 要换成新版，怎么换、怎么核在 quentin-hq 的 `hq/tasks/ivy-tasks/t3-sync.md`「每周怎么跑」。
