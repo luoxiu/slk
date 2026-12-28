@@ -1,9 +1,8 @@
-// This file is the shared plumbing of the headless agent commands
-// (`slk message list`, `slk listen`, ...), designed in
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md: the command
-// table, the environment a command runs in, flag parsing, workspace
-// selection, targets, the message encoder, JSON output, safe mode and
-// exit codes. Each group of commands lives in its own agentcmd_*.go
+// This file is the shared plumbing of the agent commands (`slk message
+// list`, `slk listen`, ...): the command table, the environment a command
+// runs in, flag parsing, workspace selection, targets, the message
+// encoder, JSON output, safe mode and exit codes. What the commands
+// promise their callers is written in skills/slk. Each group of commands lives in its own agentcmd_*.go
 // file and only registers here.
 //
 // Agent commands use only the tokens `slk --add-workspace` stored. They
@@ -28,10 +27,10 @@ import (
 	"sync"
 	"syscall"
 
-	"github.com/gammons/slk/internal/config"
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slackhttp"
-	"github.com/gammons/slk/internal/slackurl"
+	"github.com/luoxiu/slk/internal/config"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/slackhttp"
+	"github.com/luoxiu/slk/internal/slackurl"
 	"github.com/slack-go/slack"
 )
 
@@ -57,9 +56,8 @@ type agentEnv struct {
 	restoredSession string
 
 	// fileAuth is the token and cookie of the workspace openAgentClient
-	// picked, for downloading that workspace's files (--download-files)
-	// the way the TUI's downloader does. Zero until a client is opened.
-	// Never printed.
+	// picked, for downloading that workspace's files (--download-files).
+	// Zero until a client is opened. Never printed.
 	fileAuth slackhttp.TeamAuth
 
 	// outMu keeps writeJSON's lines whole when listen writes from more
@@ -218,10 +216,8 @@ func printAgentUsage(w io.Writer) {
 
 // printAgentCommands lists the agent commands and their shared rules. It
 // is also the tail of `slk --help`: an agent that types --help (or `slk
-// send --help`, or plain `slk` without a terminal) must find `slk message
-// send` there. On 2026-12-08 one tried those three, met only the TUI's help
-// and a TTY error, concluded slk could not send, and posted through another
-// tool that signs every message.
+// send --help`, or plain `slk`) must find `slk message send` there, or it
+// concludes slk cannot send and posts some other way.
 func printAgentCommands(w io.Writer) {
 	fmt.Fprintln(w, "Commands (JSON on stdout; exit 0 ok, 1 failure, 2 not signed in):")
 	for _, c := range agentCommands() {
@@ -457,7 +453,7 @@ func openAgentClient(ctx context.Context, env *agentEnv, workspace, linkDomain s
 	if err != nil {
 		return nil, fmt.Errorf("list tokens: %w", err)
 	}
-	cfg, _ := config.Load(filepath.Join(xdgConfig(), "config.toml")) // best-effort, as in exportChannel
+	cfg, _ := config.Load(filepath.Join(xdgConfig(), "config.toml")) // best-effort
 	tok, err := selectAgentToken(config.OrderTokens(tokens, cfg), workspace, linkDomain, cfg.General.DefaultWorkspace)
 	if err != nil {
 		return nil, err
@@ -486,12 +482,11 @@ func openAgentClient(ctx context.Context, env *agentEnv, workspace, linkDomain s
 var agentClientHook func(*slackclient.Client)
 
 // selectAgentToken picks the stored token to use. An explicit workspace
-// (--workspace or SLK_WORKSPACE) wins and follows selectExportToken's
+// (--workspace or SLK_WORKSPACE) wins and follows selectToken's
 // rules. Otherwise a message link's subdomain picks the workspace whose
 // slug, team ID, name or domain it equals; failing that, the config's
-// [general] default_workspace (defaultWorkspace) is used, the same
-// setting that picks the TUI's first workspace, so a machine signed in
-// to several workspaces needs no per-caller setting. With none of
+// [general] default_workspace (defaultWorkspace) is used, so
+// a machine signed in to several workspaces needs no per-caller setting. With none of
 // those and only one workspace signed in, that one is used. No stored
 // token at all is an auth error.
 func selectAgentToken(tokens []config.OrderedToken, workspace, linkDomain, defaultWorkspace string) (slackclient.Token, error) {
@@ -499,22 +494,22 @@ func selectAgentToken(tokens []config.OrderedToken, workspace, linkDomain, defau
 		return slackclient.Token{}, &agentAuthError{msg: "no Slack workspace is signed in; run 'slk --add-workspace' first"}
 	}
 	if workspace != "" {
-		return selectExportToken(tokens, workspace)
+		return selectToken(tokens, workspace)
 	}
 	if linkDomain != "" {
-		if tok, err := selectExportToken(tokens, linkDomain); err == nil {
+		if tok, err := selectToken(tokens, linkDomain); err == nil {
 			return tok, nil
 		}
 	}
 	if defaultWorkspace != "" {
-		tok, err := selectExportToken(tokens, defaultWorkspace)
+		tok, err := selectToken(tokens, defaultWorkspace)
 		if err != nil {
 			return slackclient.Token{}, fmt.Errorf("config default_workspace: %w", err)
 		}
 		return tok, nil
 	}
 	if linkDomain == "" {
-		return selectExportToken(tokens, "")
+		return selectToken(tokens, "")
 	}
 	if len(tokens) == 1 {
 		return tokens[0].Token, nil
@@ -571,17 +566,9 @@ func parseAgentLink(raw string) (target agentTarget, domain string, isLink bool,
 	}, p.Subdomain, true, nil
 }
 
-// agentTargetDomain is the workspace subdomain of raw when it is a
-// message link, "" otherwise. It needs no client, so it can pick the
-// workspace before one is opened (agentEnv.openClient's linkDomain).
-func agentTargetDomain(raw string) string {
-	_, domain, _, _ := parseAgentLink(raw)
-	return domain
-}
-
 // parseAgentTarget resolves a <target>: a conversation ID as given, a
 // message link through slackurl.Parse, and anything else (#name, or a
-// bare name) through resolveExportChannel, the only form that calls
+// bare name) through resolveChannel, the only form that calls
 // Slack. client may be nil for the first two forms.
 func parseAgentTarget(ctx context.Context, client *slackclient.Client, raw string) (agentTarget, error) {
 	if raw == "" {
@@ -596,7 +583,7 @@ func parseAgentTarget(ctx context.Context, client *slackclient.Client, raw strin
 	if client == nil {
 		return agentTarget{}, fmt.Errorf("target %q needs a Slack lookup and no client was given", raw)
 	}
-	ch, _, err := resolveExportChannel(ctx, client, raw)
+	ch, err := resolveChannel(ctx, client, raw)
 	if err != nil {
 		return agentTarget{}, err
 	}
@@ -784,23 +771,10 @@ func truncateRunes(s string, n int) string {
 	return s
 }
 
-// refuseTUI reports whether the TUI should not start for these arguments,
-// and with what exit code, having explained why on stderr: a first word
-// that is no command (`slk send`, `slk thread`) is a typo for one of the
-// agent commands, and without a terminal on stdin and stdout the TUI can
-// only fail with bubbletea's "could not open TTY". Flags fall through as
-// before.
-func refuseTUI(args []string, interactive bool, stderr io.Writer) (int, bool) {
-	if len(args) > 0 && !strings.HasPrefix(args[0], "-") {
-		fmt.Fprintf(stderr, "slk: unknown command %q\n\n", agentCommandWords(args))
-		printAgentUsage(stderr)
-		return 1, true
-	}
-	if !interactive {
-		fmt.Fprintln(stderr, "slk: the TUI needs a terminal; without one, use the commands below.")
-		fmt.Fprintln(stderr)
-		printAgentUsage(stderr)
-		return 1, true
-	}
-	return 0, false
+// unknownCommand reports a first argument that is no slk command or flag,
+// with the usage, and returns the exit code.
+func unknownCommand(args []string, stderr io.Writer) int {
+	fmt.Fprintf(stderr, "slk: unknown command %q\n\n", agentCommandWords(args))
+	printAgentUsage(stderr)
+	return 1
 }

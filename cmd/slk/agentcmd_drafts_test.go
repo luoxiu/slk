@@ -109,7 +109,7 @@ func TestDraftListOutputShape(t *testing.T) {
 	})
 	code, out, errOut := runRead(t, srv, "message", "draft", "list")
 	wantOut(t, code, out, errOut, `{"drafts":[`+draftChannelOut+`,`+draftThreadOut+`,`+draftScheduledOut+`]}`)
-	// Upstream's ListDrafts: the web client's boot page size.
+	// The web client's boot page size.
 	form := srv.requestTo(t, "/api/drafts.list").form
 	if form.Get("is_active") != "true" || form.Get("limit") != "25" {
 		t.Errorf("drafts.list form = %v, want is_active=true limit=25", form)
@@ -134,7 +134,7 @@ func TestDraftListAllAndLimit(t *testing.T) {
 	}
 }
 
-// Pages follow upstream's ListDrafts: has_more, and next_ts the oldest
+// Pages follow has_more, and next_ts the oldest
 // last_updated_ts so far (drafts_list.json).
 func TestDraftListFollowsNextTS(t *testing.T) {
 	srv := newFormFake(t, map[string]func(url.Values) string{
@@ -460,8 +460,8 @@ func TestSafeModeAllowsDraftListAndCreate(t *testing.T) {
 }
 
 // Safe mode refuses changing or deleting a draft, before any request:
-// the drafts there may be ones the user wrote himself, and an
-// unattended agent may add drafts but not touch his.
+// the drafts there may be ones the user wrote, and an
+// unattended agent may add drafts but not touch the user's.
 func TestSafeModeRefusesDraftUpdateAndDelete(t *testing.T) {
 	for _, args := range [][]string{
 		{"message", "draft", "update", "Dr01", "hi"},

@@ -1,7 +1,6 @@
 package emoji
 
 import (
-	"strings"
 	"testing"
 )
 
@@ -61,27 +60,6 @@ func TestShortcodeGlyph_ResolvesCodepointNames(t *testing.T) {
 	}
 }
 
-func TestSprint_LeavesOrdinaryTextAlone(t *testing.T) {
-	for _, in := range []string{"12:30:45", "a :cafe: word", "a:a"} {
-		if got := Sprint(in); got != in {
-			t.Errorf("Sprint(%q) = %q, want it unchanged", in, got)
-		}
-	}
-}
-
-func TestSprint_ResolvesCodepointNames(t *testing.T) {
-	if got, want := Sprint("thanks :1f44d:"), "thanks 👍 "; got != want {
-		t.Errorf("Sprint = %q, want %q", got, want)
-	}
-	// Single-scalar codepoint names that are emoji on their own resolve
-	// too. They are hex-shaped, but the emoji check accepts them.
-	for name, want := range map[string]string{"a9": "©", "ae": "®", "2122": "™"} {
-		if got, ok := ShortcodeGlyph(name); !ok || got != want {
-			t.Errorf("ShortcodeGlyph(%q) = %q, %v, want %q", name, got, ok, want)
-		}
-	}
-}
-
 func TestResolveShortcodesInText_CodepointName(t *testing.T) {
 	if got, want := ResolveShortcodesInText(":1f44d:"), "👍 "; got != want {
 		t.Errorf("single codepoint name = %q, want %q", got, want)
@@ -90,44 +68,5 @@ func TestResolveShortcodesInText_CodepointName(t *testing.T) {
 	// leaves it as text in plain text.
 	if got := ResolveShortcodesInText(":1f44d-1f3fd:"); got != ":1f44d-1f3fd:" {
 		t.Errorf("skin-toned name = %q, want the shortcode kept", got)
-	}
-}
-
-func TestURLForShortcode_CodepointName(t *testing.T) {
-	url, ok := URLForShortcode("1f44d", nil)
-	if !ok {
-		t.Fatal("URLForShortcode(1f44d) missed")
-	}
-	if !strings.HasSuffix(url, "/1f44d.png") {
-		t.Errorf("url = %q, want the thumbsup asset", url)
-	}
-	// A bare sequence must ask for the asset Slack has: the heart is
-	// 2764-fe0f.png, and 2764.png 404s.
-	url, ok = URLForShortcode("2764", nil)
-	if !ok {
-		t.Fatal("URLForShortcode(2764) missed")
-	}
-	if !strings.HasSuffix(url, "/2764-fe0f.png") {
-		t.Errorf("url = %q, want the VS16 heart asset", url)
-	}
-}
-
-func TestCodepointFormCanonicalName(t *testing.T) {
-	cases := []struct {
-		in   string
-		want string
-	}{
-		{"1f44d", "+1"},
-		{"1f44d-1f3fd", "+1::skin-tone-4"},
-		{"2764", "heart"},
-	}
-	for _, c := range cases {
-		got, ok := CodepointFormCanonicalName(c.in)
-		if !ok || got != c.want {
-			t.Errorf("CodepointFormCanonicalName(%q) = %q, %v, want %q", c.in, got, ok, c.want)
-		}
-	}
-	if _, ok := CodepointFormCanonicalName("not_an_emoji"); ok {
-		t.Error("an ordinary name resolved")
 	}
 }

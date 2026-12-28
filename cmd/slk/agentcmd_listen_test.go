@@ -16,8 +16,8 @@ import (
 	"testing"
 	"time"
 
-	slackclient "github.com/gammons/slk/internal/slack"
 	"github.com/gorilla/websocket"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 	"github.com/slack-go/slack"
 )
 
@@ -249,7 +249,7 @@ type fakeAttempt struct {
 
 // fakeSocket plays StartWebSocket's contract from a script: frames go
 // through dispatchWebSocketEvent on a goroutine of their own, then
-// OnDisconnect runs, then WsDone closes.
+// WsDone closes.
 type fakeSocket struct {
 	t        *testing.T
 	mu       sync.Mutex
@@ -280,7 +280,6 @@ func (f *fakeSocket) StartWebSocket(h slackclient.EventHandler) error {
 	f.mu.Unlock()
 	go func() {
 		defer close(done)
-		defer h.OnDisconnect()
 		for _, frame := range a.frames {
 			slackclient.DispatchWebSocketEventForTest([]byte(frame), h)
 		}

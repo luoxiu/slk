@@ -13,12 +13,8 @@ import (
 var shortcodeRe = regexp.MustCompile(`:[A-Za-z0-9_+\-]+:`)
 
 // ResolveShortcodesInText substitutes safe Slack-style :shortcode:
-// sequences in s with their Unicode glyphs (with a trailing space, for
-// byte-for-byte parity with the previous emoji.Sprint(text) behavior).
-// Shortcodes whose resolved Unicode form fails ShouldRenderUnicode (ZWJ
-// sequences, flag pairs, skin-tone modifiers) are left as the literal
-// :name: text so they render as readable shortcodes instead of broken
-// glyphs. Unknown shortcodes pass through unchanged.
+// sequences in s with their Unicode characters, each followed by a space.
+// Shortcodes ShouldRenderUnicode refuses stay the literal :name:. Unknown shortcodes pass through unchanged.
 func ResolveShortcodesInText(s string) string {
 	return shortcodeRe.ReplaceAllStringFunc(s, func(match string) string {
 		glyph, ok := ShortcodeGlyph(strings.Trim(match, ":"))

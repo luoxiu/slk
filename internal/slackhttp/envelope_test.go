@@ -2,7 +2,6 @@ package slackhttp
 
 import (
 	"regexp"
-	"sync"
 	"testing"
 	"time"
 )
@@ -77,23 +76,6 @@ func TestEnvelope_RequestIDFormat(t *testing.T) {
 	}
 }
 
-func TestEnvelope_VersionTSDefaultAndOverride(t *testing.T) {
-	e := NewEnvelope()
-	if e.VersionTS() != DefaultVersionTS {
-		t.Errorf("VersionTS() = %q; want default %q", e.VersionTS(), DefaultVersionTS)
-	}
-	e.SetVersionTS("1785403654")
-	if e.VersionTS() != "1785403654" {
-		t.Errorf("VersionTS() = %q; want 1785403654", e.VersionTS())
-	}
-	// Empty values must not clobber a good one — a failed lookup should
-	// leave the previous value in place.
-	e.SetVersionTS("")
-	if e.VersionTS() != "1785403654" {
-		t.Errorf("SetVersionTS(\"\") clobbered the value: %q", e.VersionTS())
-	}
-}
-
 func TestEnvelope_SetTeamIDIgnoresEmpty(t *testing.T) {
 	e := NewEnvelope()
 	e.SetTeamID("T04T4TH8W")
@@ -101,25 +83,6 @@ func TestEnvelope_SetTeamIDIgnoresEmpty(t *testing.T) {
 	if got := e.TeamID(); got != "T04T4TH8W" {
 		t.Errorf("SetTeamID(\"\") clobbered the value: %q", got)
 	}
-}
-
-func TestEnvelope_ConcurrentAccess(t *testing.T) {
-	e := NewEnvelope()
-	var wg sync.WaitGroup
-	for i := 0; i < 50; i++ {
-		wg.Add(1)
-		go func() {
-			defer wg.Done()
-			e.SetTeamID("T04T4TH8W")
-			e.SetVersionTS("1785403654")
-			_ = e.RequestID()
-			_ = e.TeamID()
-			_ = e.SessionID()
-			_ = e.VersionTS()
-			_, _ = e.TraceIDs()
-		}()
-	}
-	wg.Wait()
 }
 
 func TestEnvelope_TraceIDs(t *testing.T) {

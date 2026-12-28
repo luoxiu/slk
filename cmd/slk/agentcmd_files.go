@@ -1,8 +1,6 @@
 // This file holds the file side of the agent commands: uploading with
 // `slk message send --attach` and downloading with `message get` /
-// `message list --download-files`. The contract is the "上传" and
-// "下载附件" sections of
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md.
+// `message list --download-files`.
 
 package main
 
@@ -19,12 +17,12 @@ import (
 	"strings"
 	"sync"
 
-	"github.com/gammons/slk/internal/filedl"
-	"github.com/gammons/slk/internal/linkscheme"
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slack/mrkdwn"
-	"github.com/gammons/slk/internal/slackhttp"
-	"github.com/gammons/slk/internal/ui/messages/blockkit"
+	"github.com/luoxiu/slk/internal/blockkit"
+	"github.com/luoxiu/slk/internal/filedl"
+	"github.com/luoxiu/slk/internal/linkscheme"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/slack/mrkdwn"
+	"github.com/luoxiu/slk/internal/slackhttp"
 	"github.com/slack-go/slack"
 )
 
@@ -282,10 +280,10 @@ func agentAlreadyUploaded(done []agentUploadedFile) string {
 // Slack refusing it (a slack.SlackErrorResponse, which posts nothing),
 // say a 5xx or a dropped connection, or answers ok without the file,
 // Slack may well have acted on it. The steps before it post nothing.
-// UploadFile (upstream's shareFiles, internal/slack/upload.go) reports
+// UploadFile (shareFiles, internal/slack/upload.go) reports
 // the step only in its error text, "completing upload: ";
-// TestAgentSendAttachCompleteFailureMayHavePosted fails if upstream
-// changes it. An ok answer without the file is errAgentUploadNoFile.
+// TestAgentSendAttachCompleteFailureMayHavePosted fails if
+// that text changes. An ok answer without the file is errAgentUploadNoFile.
 func agentUploadMayHavePosted(err error) bool {
 	var refused slack.SlackErrorResponse
 	if errors.As(err, &refused) {
@@ -355,8 +353,8 @@ func agentDownloadsDir() string {
 }
 
 // downloadAgentFiles downloads every file of msgs, each file ID once,
-// a few at a time, with the opened workspace's token and cookie (the
-// TUI's filedl.Downloader and slackhttp.AuthResolver, which attach them
+// a few at a time, with the opened workspace's token and cookie
+// (filedl.Downloader and slackhttp.AuthResolver, which attach them
 // only to files.slack.com and treat Slack's login page as a failure).
 // A file is saved as downloads/<file ID>/<its name, sanitized by
 // filedl>; when that directory already holds a file, that file is used

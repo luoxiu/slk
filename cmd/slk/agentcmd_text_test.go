@@ -7,7 +7,7 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gammons/slk/internal/slack/mrkdwn"
+	"github.com/luoxiu/slk/internal/slack/mrkdwn"
 	"github.com/slack-go/slack"
 )
 
@@ -79,8 +79,8 @@ func boldAndStars(blk *slack.RichTextBlock) (bold string, stars bool) {
 	return b.String(), stars
 }
 
-// What agentBody writes is bold to the composer's own conversion
-// (upstream's mrkdwn parser), stars gone, Chinese text around it
+// What agentBody writes is bold to the conversion every send goes through
+// (internal/slack/mrkdwn), stars gone, Chinese text around it
 // included. A change in that parser's word boundaries fails this.
 func TestAgentBodyBoldsInMrkdwn(t *testing.T) {
 	cases := []struct{ in, bold string }{

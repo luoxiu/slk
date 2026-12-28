@@ -6,7 +6,7 @@ import (
 	"path/filepath"
 	"strings"
 
-	"github.com/gammons/slk/internal/config"
+	"github.com/luoxiu/slk/internal/config"
 )
 
 // uniqueSlug returns base if it is non-empty and not in existing,
@@ -74,4 +74,49 @@ func existingSlugs(configPath string) map[string]bool {
 		out[k] = true
 	}
 	return out
+}
+
+// tomlString returns s as a properly escaped TOML basic string,
+// including the surrounding quotes. Backslashes and double quotes
+// are escaped; control characters become their TOML escape forms.
+func tomlString(s string) string {
+	var b strings.Builder
+	b.WriteByte('"')
+	for _, r := range s {
+		switch r {
+		case '\\':
+			b.WriteString(`\\`)
+		case '"':
+			b.WriteString(`\"`)
+		case '\n':
+			b.WriteString(`\n`)
+		case '\r':
+			b.WriteString(`\r`)
+		case '\t':
+			b.WriteString(`\t`)
+		default:
+			if r < 0x20 {
+				fmt.Fprintf(&b, `\u%04X`, r)
+			} else {
+				b.WriteRune(r)
+			}
+		}
+	}
+	b.WriteByte('"')
+	return b.String()
+}
+
+// sanitizeComment turns arbitrary text into a single-line comment-safe
+// string by replacing CR/LF and ASCII control characters with spaces.
+// The leading "# " is added by the caller.
+func sanitizeComment(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if r == '\r' || r == '\n' || r < 0x20 {
+			b.WriteRune(' ')
+		} else {
+			b.WriteRune(r)
+		}
+	}
+	return strings.TrimSpace(b.String())
 }

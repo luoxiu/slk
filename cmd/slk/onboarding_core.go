@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slackdesktop"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/slackdesktop"
 )
 
 // minter matches slackclient.MintToken; injected for testing.

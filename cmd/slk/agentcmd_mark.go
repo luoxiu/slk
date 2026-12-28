@@ -1,9 +1,8 @@
 // This file implements `slk channel mark`: move the user's read
 // position in a conversation (conversations.mark) or a thread
 // (subscriptions.thread.mark), through slk's own MarkChannel and
-// MarkThread. It changes only what he sees, but marked wrong he misses
-// messages, so safe mode refuses it like any write. The contract is
-// "标记已读" in docs/superpowers/specs/2026-11-12-agent-cli-design.md.
+// MarkThread. It changes only what the user sees, but marked wrong they
+// miss messages, so safe mode refuses it like any write.
 
 package main
 
@@ -12,7 +11,7 @@ import (
 	"fmt"
 	"strings"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 	"github.com/slack-go/slack"
 )
 

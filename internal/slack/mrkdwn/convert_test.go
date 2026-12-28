@@ -663,7 +663,7 @@ func TestConvert_TypedURLSchemes(t *testing.T) {
 		{"followed by a mention", "http://localhost:3000/a,<@UFAKE0001>", []string{"http://localhost:3000/a"}},
 		{"followed by a channel", "http://localhost:3000/a<#CFAKE0001|general>", []string{"http://localhost:3000/a"}},
 		{"followed by an emoji", "http://example.com/x:tada:", []string{"http://example.com/x:tada"}},
-		// Fork: CJK text and full-width punctuation end a typed URL
+		// CJK text and full-width punctuation end a typed URL
 		// (isSoloRune, cjk_url_test.go), as 49c011f7 had it.
 		{"followed by CJK text", "https://example.com/aを確認してください", []string{"https://example.com/a"}},
 		{"followed by full-width paren", "https://example.com/a）", []string{"https://example.com/a"}},

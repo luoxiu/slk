@@ -5,11 +5,10 @@
 //
 // A scheduled message is the web client's kind: a draft with a
 // date_scheduled, which Slack sends at that time even with every client
-// closed. The requests are upstream's (internal/slack/drafts.go:
-// ScheduleDraft, the call behind the TUI's :schedule; ListDrafts;
-// DeleteDraft), so a message scheduled here shows in the user's own
-// Slack under "Scheduled" and in slk's Drafts list, and one scheduled
-// there is listed here. Messages an app scheduled with
+// closed. The requests are in internal/slack/drafts.go (ScheduleDraft,
+// ListDrafts, DeleteDraft), so a message scheduled here shows in the
+// user's own Slack under "Scheduled", and one scheduled there is listed
+// here. Messages an app scheduled with
 // chat.scheduleMessage are not drafts and are not listed.
 
 package main
@@ -23,7 +22,7 @@ import (
 	"strings"
 	"time"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 )
 
 // agentScheduledMessage is a scheduled message as these commands print
@@ -42,7 +41,7 @@ type agentScheduledMessage struct {
 func encodeAgentScheduled(d slackclient.Draft) agentScheduledMessage {
 	out := agentScheduledMessage{
 		ID:            d.ID,
-		Text:          strings.TrimSpace(coreDraft("", d).Text),
+		Text:          draftText(d),
 		DateScheduled: d.DateScheduled,
 		DateCreated:   d.DateCreated,
 	}
@@ -143,7 +142,7 @@ func runAgentScheduledList(ctx context.Context, env *agentEnv, args []string) er
 
 // runAgentScheduledCancel is `slk message scheduled cancel`: the
 // scheduled message is deleted, so it is never sent. Safe mode refuses
-// it like any write: the message may be one the user scheduled himself.
+// it like any write: the message may be one the user scheduled.
 func runAgentScheduledCancel(ctx context.Context, env *agentEnv, args []string) error {
 	if err := requireWritable(env); err != nil {
 		return err

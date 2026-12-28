@@ -13,7 +13,7 @@ import (
 	"regexp"
 	"strings"
 
-	"github.com/gammons/slk/internal/ids"
+	"github.com/luoxiu/slk/internal/ids"
 )
 
 // Permalink is the parsed form of a Slack archive permalink.
@@ -66,15 +66,6 @@ func Parse(rawURL string) (Permalink, bool) {
 		MessageTS: ids.MessageTS(ts),
 		ThreadTS:  ids.ThreadTS(u.Query().Get("thread_ts")),
 	}, true
-}
-
-// HuddleURL builds the deep link Slack's own "Copy huddle link"
-// produces for a conversation: https://app.slack.com/huddle/<TEAM>/<CHANNEL>.
-// The channel may be a regular channel (C), a group DM (G) or a DM (D);
-// opening it joins the live huddle or shows Slack's huddle panel for
-// that conversation when none is active.
-func HuddleURL(teamID, channelID string) string {
-	return "https://app.slack.com/huddle/" + teamID + "/" + channelID
 }
 
 // Build makes the archive permalink of a message on the workspace at

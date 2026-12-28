@@ -3,12 +3,10 @@
 // send with --attach is an upload, in agentcmd_files.go; one with --at
 // or --in is scheduled, in agentcmd_scheduled.go.
 // Each starts with requireWritable, before opening a client, so safe
-// mode refuses without a request. See
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md.
+// mode refuses without a request.
 //
-// A send goes through slk's SendMessage / SendReply, so its formatting
-// is what the UI sends, once agentBody (agentcmd_text.go) has made
-// markdown's **bold** mrkdwn's *bold*. Those try link chips (chat.unfurlLink plus up to
+// A send goes through slk's SendMessage / SendReply, once agentBody
+// (agentcmd_text.go) has made markdown's **bold** mrkdwn's *bold*. Those try link chips (chat.unfurlLink plus up to
 // linkChipWait for a WebSocket frame) only while the client's socket is
 // live (lookupLinkChips checks wsLive); these commands never start one,
 // so a link in the text costs no extra request and no wait.
@@ -20,8 +18,8 @@ import (
 	"strings"
 	"time"
 
-	"github.com/gammons/slk/internal/ids"
-	"github.com/gammons/slk/internal/slackurl"
+	"github.com/luoxiu/slk/internal/ids"
+	"github.com/luoxiu/slk/internal/slackurl"
 )
 
 type agentSendResult struct {

@@ -108,8 +108,8 @@ func TestPostMultipartErrors(t *testing.T) {
 }
 
 // TestAgentRateLimitIsSlacksOwn: a 429 comes back as a
-// *slack.RateLimitedError with Slack's whole Retry-After, not the 10s cap
-// the TUI waits, so the commands do not ask again inside the limit.
+// *slack.RateLimitedError with Slack's whole Retry-After, not a
+// capped one, so the commands do not ask again inside the limit.
 func TestAgentRateLimitIsSlacksOwn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Retry-After", "30")

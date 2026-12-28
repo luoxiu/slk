@@ -17,7 +17,7 @@ import (
 	"sync"
 	"testing"
 
-	"github.com/gammons/slk/internal/slackhttp"
+	"github.com/luoxiu/slk/internal/slackhttp"
 )
 
 // ---------------------------------------------------------------------
@@ -733,7 +733,7 @@ func TestDownloadFilesStaysInTheIDDirectory(t *testing.T) {
 }
 
 // The token and cookie of the workspace openAgentClient picked reach a
-// files.slack.com download, as the TUI's downloader sends them.
+// files.slack.com download.
 func TestDownloadFilesAuthenticatesWithTheOpenedWorkspace(t *testing.T) {
 	srv := newReadFake(t, map[string]func(url.Values) string{
 		"/api/conversations.history": readFixed(`{"ok":true,"messages":[{"type":"message","user":"U1","text":"f","ts":"1700000001.000100","files":[` +

@@ -391,8 +391,8 @@ func TestLaterWriteSlackErrors(t *testing.T) {
 // Safe mode and help
 // ---------------------------------------------------------------------
 
-// Later's writes and channel mark change only what he sees, but an
-// unattended agent getting them wrong hides messages from him, so safe
+// Later's writes and channel mark change only what the user sees, but an
+// unattended agent getting them wrong hides messages from them, so safe
 // mode refuses them like any write, before connecting.
 func TestLaterAndMarkRefusedBySafeMode(t *testing.T) {
 	for _, args := range [][]string{

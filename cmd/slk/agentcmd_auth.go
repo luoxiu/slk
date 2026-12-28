@@ -9,7 +9,7 @@ import (
 	"context"
 	"path/filepath"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 )
 
 // agentAuthTestResult is `slk auth test`'s output.

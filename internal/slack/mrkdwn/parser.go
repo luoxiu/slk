@@ -8,7 +8,7 @@ import (
 
 	"strings"
 
-	"github.com/gammons/slk/internal/linkscheme"
+	"github.com/luoxiu/slk/internal/linkscheme"
 	"github.com/okneniz/parsec"
 	pstrings "github.com/okneniz/parsec/strings"
 	"github.com/okneniz/parsec/tokens"
@@ -313,7 +313,7 @@ func TypesAsBareUrl(url string) bool {
 	state := &mdState{}
 	_, err := bareLinkURL(state, buf)
 	// Check that we have parsed something, and that we have parsed until the end of string
-	// Fork: a solo rune ends a typed URL (cjk_url.go).
+	// A solo rune ends a typed URL (cjk_url.go).
 	return err == nil && buf.IsEOF() && !hasSoloRune(url)
 }
 

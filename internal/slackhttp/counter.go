@@ -1,8 +1,6 @@
 package slackhttp
 
 import (
-	"fmt"
-	"sort"
 	"strings"
 	"sync"
 )
@@ -86,35 +84,6 @@ func (c *Counter) Total() int {
 		total += v
 	}
 	return total
-}
-
-// Report renders the tally highest-count-first, for a debug log.
-func (c *Counter) Report() string {
-	snap := c.Snapshot()
-	type row struct {
-		name string
-		n    int
-	}
-	rows := make([]row, 0, len(snap))
-	total := 0
-	for k, v := range snap {
-		rows = append(rows, row{k, v})
-		total += v
-	}
-	// Count desc, then name asc, so the output is stable enough to
-	// diff between two runs.
-	sort.Slice(rows, func(i, j int) bool {
-		if rows[i].n != rows[j].n {
-			return rows[i].n > rows[j].n
-		}
-		return rows[i].name < rows[j].name
-	})
-	var b strings.Builder
-	fmt.Fprintf(&b, "API requests: %d total across %d endpoints\n", total, len(rows))
-	for _, r := range rows {
-		fmt.Fprintf(&b, "  %5d  %s\n", r.n, r.name)
-	}
-	return b.String()
 }
 
 // endpointName reduces a URL to the name the tally is keyed by, and

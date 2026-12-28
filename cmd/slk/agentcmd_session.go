@@ -1,6 +1,5 @@
 // This file caches the one auth.test result an agent command needs, so
-// a command makes one round trip (its own call) instead of two. See
-// "会话缓存" in docs/superpowers/specs/2026-11-12-agent-cli-design.md.
+// a command makes one round trip (its own call) instead of two.
 //
 // The cache holds only what auth.test returns (slackclient.AgentSession)
 // plus the size and modification time of the token file it was made
@@ -15,7 +14,7 @@ import (
 	"os"
 	"path/filepath"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 )
 
 // agentSessionCacheVersion changes when the file's shape does; a file

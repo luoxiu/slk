@@ -27,8 +27,8 @@ import (
 	"strings"
 	"unicode"
 
-	"github.com/gammons/slk/internal/emoji"
-	"github.com/gammons/slk/internal/slackurl"
+	"github.com/luoxiu/slk/internal/emoji"
+	"github.com/luoxiu/slk/internal/slackurl"
 	"github.com/slack-go/slack"
 )
 

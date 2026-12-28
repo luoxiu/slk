@@ -12,14 +12,13 @@ import (
 
 	"github.com/slack-go/slack"
 
-	"github.com/gammons/slk/internal/debuglog"
-	"github.com/gammons/slk/internal/slack/mrkdwn"
-	"github.com/gammons/slk/internal/slackhttp"
+	"github.com/luoxiu/slk/internal/debuglog"
+	"github.com/luoxiu/slk/internal/slack/mrkdwn"
+	"github.com/luoxiu/slk/internal/slackhttp"
 )
 
 // Draft is one draft as drafts.list, drafts.create and drafts.update
-// return it (undocumented web-client API). Captures:
-// docs/superpowers/specs/2026-11-25-slack-drafts-captures/.
+// return it (undocumented web-client API). Captures are in testdata/drafts_*.json.
 type Draft struct {
 	ID                  string       `json:"id"`
 	ClientMsgID         string       `json:"client_msg_id"`
@@ -47,18 +46,8 @@ type DraftDestination struct {
 	Broadcast bool     `json:"broadcast,omitempty"`
 }
 
-// Attached reports a conversation's composer draft: one destination, not
-// saved with "Save as draft". Slack keeps one per destination.
-func (d Draft) Attached() bool { return !d.IsFromComposer && len(d.Destinations) == 1 }
-
-// Writable reports an attached draft slk may restore and overwrite: not
-// scheduled, no files.
-func (d Draft) Writable() bool {
-	return d.Attached() && d.DateScheduled == 0 && len(d.FileIDs) == 0
-}
-
 // DraftWrite is the content of a create or update: the destination, the
-// composer text (markdown, mentions in wire form) and when it was last
+// text (markdown, mentions in wire form) and when it was last
 // edited.
 type DraftWrite struct {
 	ChannelID string
@@ -195,15 +184,6 @@ func (c *Client) ScheduleDraft(ctx context.Context, w DraftWrite, at time.Time, 
 	return Draft{}, errors.New("slack did not confirm a matching scheduled draft")
 }
 
-// UpdateDraft replaces draftID's text with w's.
-func (c *Client) UpdateDraft(ctx context.Context, draftID string, w DraftWrite) (Draft, error) {
-	form, err := updateDraftForm(draftID, w)
-	if err != nil {
-		return Draft{}, err
-	}
-	return c.draftCall(ctx, "drafts.update", draftReason, form)
-}
-
 // DeleteDraft deletes draftID. Not captured; the shape is the one
 // open-source clients use against live workspaces (spec, Evidence).
 func (c *Client) DeleteDraft(ctx context.Context, draftID string) error {
@@ -297,9 +277,6 @@ func draftDestinations(channelID, threadTS string, broadcast bool) (string, erro
 	}{{channelID, threadTS, broadcast}})
 }
 
-// parseMillis reads a unix-millisecond client_last_updated_ts.
-func parseMillis(s string) (int64, error) { return strconv.ParseInt(s, 10, 64) }
-
 // DraftRef names the draft a message is sent from, so Slack marks it
 // sent with the post (chat.postMessage draft_id and
 // current_draft_last_updated_ts; documented, not captured).
@@ -313,17 +290,6 @@ func (r *DraftRef) fields() url.Values {
 		return nil
 	}
 	return url.Values{"draft_id": {r.ID}, "current_draft_last_updated_ts": {r.LastUpdatedTS}}
-}
-
-// SendDraft posts text as SendMessage (threadTS "") or SendReply does,
-// marking ref sent with it. Slack's refusal is slack.SlackErrorResponse,
-// e.g. draft_already_sent: nothing was posted.
-func (c *Client) SendDraft(ctx context.Context, channelID, threadTS, text string, broadcast bool, ref DraftRef) (string, string, error) {
-	ts, mr, err := c.postMessage(ctx, channelID, threadTS, text, broadcast, &ref)
-	if err != nil {
-		return "", "", fmt.Errorf("sending message: %w", err)
-	}
-	return ts, mr, nil
 }
 
 // plainPostForm is chat.postMessage's fields for a message without

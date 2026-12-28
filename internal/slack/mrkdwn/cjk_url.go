@@ -1,19 +1,18 @@
 package mrkdwn
 
-// Fork (luoxiu/slk): a typed URL ends at text written without spaces
+// A typed URL ends at text written without spaces
 // between words (Chinese, Japanese, Korean) and at a non-ASCII
 // punctuation mark, symbol or space, as it ends at an ASCII space.
 // Chinese puts no space before or after a URL ("能看到：https://x，谢谢",
 // "（https://x）", "中文https://x"), and the lexer reads those runes as
 // word characters, so the bare-URL parsers take the text around a URL
 // into it: the link's URL becomes "能看到：https://x，谢谢", which goes
-// nowhere. Upstream's own 49c011f7 linked only the URL; the parser
-// rewrite lost it.
+// nowhere.
 //
 // The fix sits after the bare-URL parsers (cutAtSoloRunes, applied in
 // sectionElement) instead of in the lexer, so the tokens, and with
 // them every other rule (bold, italic, strike boundaries), stay
-// upstream's. TypesAsBareUrl follows it (hasSoloRune), so a link whose
+// as they were. TypesAsBareUrl follows it (hasSoloRune), so a link whose
 // URL holds such a rune keeps its explicit form when a message is
 // turned back into what a person types.
 

@@ -1,13 +1,10 @@
 // This file implements `slk message draft list|create|update|delete`:
 // Slack's native drafts, which show in the user's own Slack client and
-// only to him. Listing and creating drafts are what safe mode allows
+// only to them. Listing and creating drafts are what safe mode allows
 // (no requireWritable): drafting is the path safe mode leaves an
 // unattended agent. Updating and deleting are refused like any write,
-// since the draft may be one the user wrote himself. The contract is "草稿" in
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md; the requests
-// are upstream's drafts API (internal/slack/drafts.go, which the TUI's
-// draft sync uses too) plus the two calls it lacks
-// (internal/slack/agentcmd_drafts.go).
+// since the draft may be one the user wrote. The
+// requests are in internal/slack/drafts.go and agentcmd_drafts.go.
 
 package main
 
@@ -16,7 +13,8 @@ import (
 	"fmt"
 	"strings"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/blockkit"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 )
 
 // agentDraft is a draft as the draft commands print it. Empty fields
@@ -42,13 +40,12 @@ type agentDraftResult struct {
 	Draft *agentDraft `json:"draft,omitempty"`
 }
 
-// encodeAgentDraft converts a draft for output. Its text is what the
-// TUI restores into a composer from it (coreDraft, messages.EditSource):
-// the mrkdwn a person would type, mentions in wire form.
+// encodeAgentDraft converts a draft for output. Its text is the
+// mrkdwn a person would type, mentions in wire form.
 func encodeAgentDraft(d slackclient.Draft) agentDraft {
 	out := agentDraft{
 		ID:            d.ID,
-		Text:          strings.TrimSpace(coreDraft("", d).Text),
+		Text:          draftText(d),
 		LastUpdatedTS: d.LastUpdatedTS,
 		DateCreated:   d.DateCreated,
 		DateScheduled: d.DateScheduled,
@@ -100,8 +97,7 @@ func runAgentDraftList(ctx context.Context, env *agentEnv, args []string) error 
 	return env.writeJSON(out)
 }
 
-// listAgentDrafts reads drafts.list (every page; upstream's ListDrafts
-// stops at 1000 drafts) and keeps the newest limit (0: all of them).
+// listAgentDrafts reads drafts.list (every page) and keeps the newest limit (0: all of them).
 func listAgentDrafts(ctx context.Context, client *slackclient.Client, activeOnly bool, limit int) ([]slackclient.Draft, error) {
 	all, err := agentRetryRateLimit(ctx, func() ([]slackclient.Draft, error) {
 		var d []slackclient.Draft
@@ -227,7 +223,7 @@ func runAgentDraftCreate(ctx context.Context, env *agentEnv, args []string) erro
 
 // runAgentDraftUpdate is `slk message draft update`: new text for a
 // draft, its destinations and files unchanged. Safe mode refuses it:
-// the draft may be one the user wrote himself.
+// the draft may be one the user wrote.
 func runAgentDraftUpdate(ctx context.Context, env *agentEnv, args []string) error {
 	if err := requireWritable(env); err != nil {
 		return err
@@ -301,4 +297,17 @@ func runAgentDraftDelete(ctx context.Context, env *agentEnv, args []string) erro
 		OK bool   `json:"ok"`
 		ID string `json:"id"`
 	}{true, d.ID})
+}
+
+// draftText is a draft's body as mrkdwn, from its rich text blocks.
+func draftText(d slackclient.Draft) string {
+	var parts []string
+	for _, b := range blockkit.Parse(d.Blocks) {
+		if rt, ok := b.(blockkit.RichTextBlock); ok {
+			if md := blockkit.RichTextToMrkdwnUser(rt); md != "" {
+				parts = append(parts, md)
+			}
+		}
+	}
+	return strings.TrimSpace(strings.Join(parts, "\n\n"))
 }

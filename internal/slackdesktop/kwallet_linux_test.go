@@ -138,7 +138,7 @@ func TestReadKWalletPasswordIdentifiesAsSlk(t *testing.T) {
 }
 
 // A closed wallet must be reported, not opened: open() raises a modal dialog
-// that over a TUI reads as a hang.
+// that reads as a hang.
 func TestReadKWalletPasswordDoesNotPromptWhenWalletClosed(t *testing.T) {
 	f := workingKWallet()
 	f.isOpen = false

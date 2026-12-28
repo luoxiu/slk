@@ -27,18 +27,17 @@ import (
 	"sync"
 	"time"
 
-	"github.com/gammons/slk/internal/debuglog"
-	"github.com/gammons/slk/internal/slack/mrkdwn"
-	"github.com/gammons/slk/internal/slackhttp"
-	"github.com/gammons/slk/internal/ui/messages/blockkit"
+	"github.com/luoxiu/slk/internal/blockkit"
+	"github.com/luoxiu/slk/internal/debuglog"
+	"github.com/luoxiu/slk/internal/slack/mrkdwn"
+	"github.com/luoxiu/slk/internal/slackhttp"
 	"github.com/slack-go/slack"
 )
 
 // linkChipWait is how long a send waits for the apps to publish previews
 // of its links. The web client's capture shows about 2.5s from paste to
 // chip. A var so tests can shorten it. A send with links can take this
-// long before chat.postMessage starts; internal/ui's BeginSend keeps
-// suppressing the echo of a send until it answers (selfSendPendingLimit).
+// long before chat.postMessage starts.
 var linkChipWait = 3 * time.Second
 
 // maxLinkChips caps the chat.unfurlLink calls one send makes. Links past

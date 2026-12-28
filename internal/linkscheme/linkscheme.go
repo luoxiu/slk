@@ -8,7 +8,6 @@
 package linkscheme
 
 import (
-	"regexp"
 	"strings"
 )
 
@@ -18,16 +17,6 @@ var Prefixes = []string{
 	"http://", "https://", "ftp://", "ftps://", "sftp://", "ssh://",
 	"file:", "mailto:", "tel:",
 }
-
-// Alternation is a regexp alternation (without a surrounding group) that
-// matches any of Prefixes. Embed it as `(?:` + linkscheme.Alternation + `)`.
-var Alternation = func() string {
-	quoted := make([]string, len(Prefixes))
-	for i, p := range Prefixes {
-		quoted[i] = regexp.QuoteMeta(p)
-	}
-	return strings.Join(quoted, "|")
-}()
 
 // HasPrefix reports whether s starts with one of Prefixes.
 func HasPrefix(s string) bool {

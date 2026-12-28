@@ -1,10 +1,8 @@
 // This file implements `slk later`: Slack's Later list ("saved for
 // later"), through the web client's saved.* endpoints
 // (internal/slack/agentcmd_saved.go). `later list` reads; the other
-// subcommands change his to-do list, so safe mode refuses them. The
-// contract is "Later" in
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md; behaviour
-// follows agent-slack 0.10.2's later command unless noted.
+// subcommands change the user's to-do list, so safe mode refuses them.
+// Behaviour follows agent-slack 0.10.2's later command unless noted.
 
 package main
 
@@ -17,7 +15,7 @@ import (
 	"sync"
 	"time"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 	"github.com/slack-go/slack"
 )
 

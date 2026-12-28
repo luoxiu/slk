@@ -6,7 +6,7 @@ import (
 	"strings"
 	"syscall"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 )
 
 // leakyEnv are variables Go itself obeys that make a program print its HTTP

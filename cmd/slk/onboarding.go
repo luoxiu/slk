@@ -9,9 +9,9 @@ import (
 
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
-	"github.com/gammons/slk/internal/config"
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slackdesktop"
+	"github.com/luoxiu/slk/internal/config"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/slackdesktop"
 	"golang.org/x/term"
 )
 
@@ -133,7 +133,7 @@ func addWorkspace(forceBrowser bool) error {
 
 	fmt.Println()
 	fmt.Println(successStyle.Render(fmt.Sprintf("  %d workspace(s) added!", len(tokens))))
-	fmt.Println(dimStyle.Render("  Run ") + lipgloss.NewStyle().Bold(true).Render("slk") + dimStyle.Render(" to start."))
+	fmt.Println(dimStyle.Render("  Run ") + lipgloss.NewStyle().Bold(true).Render("slk") + dimStyle.Render(" to see the commands."))
 	fmt.Println()
 	return nil
 }

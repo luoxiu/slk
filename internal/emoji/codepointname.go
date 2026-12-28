@@ -1,10 +1,8 @@
 package emoji
 
 import (
-	"fmt"
 	"strconv"
 	"strings"
-	"sync"
 )
 
 // CodepointsFromName resolves Slack's codepoint-form name for a
@@ -116,77 +114,3 @@ func ShortcodeGlyph(name string) (string, bool) {
 // same history entry and image as its shortcode: the canonical
 // shortcode name, and the glyph spelling whose codepoints Slack's CDN
 // asset is named after (the map's value, so a needed VS16 is kept).
-var (
-	emojiNamingOnce          sync.Once
-	canonicalNameByGlyph     map[string]string
-	canonicalGlyphByStripped map[string]string
-)
-
-type emojiNaming struct{ name, glyph string }
-
-func initEmojiNaming() {
-	best := make(map[string]emojiNaming, 2048)
-	for key, v := range slackCodeMap {
-		glyph := strings.TrimRight(v, " ")
-		if glyph == "" {
-			continue
-		}
-		name := strings.Trim(key, ":")
-		canonical := name
-		if c, ok := slackNameToCanonical[name]; ok {
-			canonical = c
-		}
-		stripped := stripVS16(glyph)
-		cur, ok := best[stripped]
-		// Deterministic tiebreak across the aliases sharing one glyph:
-		// the lexicographically smaller canonical name wins, and between
-		// its spellings the form that keeps VS16 (the one Slack names
-		// the asset after) does.
-		if !ok || canonical < cur.name || (canonical == cur.name && len(glyph) > len(cur.glyph)) {
-			best[stripped] = emojiNaming{name: canonical, glyph: glyph}
-		}
-	}
-	canonicalNameByGlyph = make(map[string]string, len(best))
-	canonicalGlyphByStripped = make(map[string]string, len(best))
-	for stripped, e := range best {
-		canonicalNameByGlyph[stripped] = e.name
-		canonicalGlyphByStripped[stripped] = e.glyph
-	}
-}
-
-// canonicalGlyphFor returns the glyph spelling Slack's asset is named
-// after for cps, "" when the sequence is not a known standard emoji.
-func canonicalGlyphFor(cps []rune) string {
-	emojiNamingOnce.Do(initEmojiNaming)
-	return canonicalGlyphByStripped[stripVS16(string(cps))]
-}
-
-// canonicalShortcodeFor returns the canonical shortcode name for cps,
-// false when the sequence is not a known standard emoji.
-func canonicalShortcodeFor(cps []rune) (string, bool) {
-	emojiNamingOnce.Do(initEmojiNaming)
-	name, ok := canonicalNameByGlyph[stripVS16(string(cps))]
-	return name, ok
-}
-
-// CodepointFormCanonicalName returns the picker's canonical shortcode
-// for a codepoint-form name, so a use of ":1f44d:" ranks the "+1" row
-// the way ":thumbsup:" does, and a toned sequence keeps its
-// "::skin-tone-N" suffix. ok is false for any other name.
-func CodepointFormCanonicalName(name string) (string, bool) {
-	cps, ok := CodepointsFromName(name)
-	if !ok {
-		return "", false
-	}
-	if canonical, ok := canonicalShortcodeFor(cps); ok {
-		return canonical, true
-	}
-	if len(cps) > 1 {
-		if tone, ok := SlackSkinToneNumber(cps[len(cps)-1]); ok {
-			if base, ok := canonicalShortcodeFor(cps[:len(cps)-1]); ok {
-				return fmt.Sprintf("%s::skin-tone-%d", base, tone), true
-			}
-		}
-	}
-	return "", false
-}

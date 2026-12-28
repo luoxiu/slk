@@ -1,7 +1,6 @@
 // This file implements `slk message list` and `slk message get`; the
 // other read-only commands (unreads, search messages, thread list,
-// channel list, user get) are in agentcmd_read_lists.go. The contract is
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md.
+// channel list, user get) are in agentcmd_read_lists.go.
 
 package main
 
@@ -15,8 +14,8 @@ import (
 	"strings"
 	"sync"
 
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slackfmt"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/slackfmt"
 	"github.com/slack-go/slack"
 )
 

@@ -8,10 +8,10 @@ import (
 	"github.com/slack-go/slack"
 )
 
-// Fork: a bare URL right after or before text written without spaces
+// A bare URL right after or before text written without spaces
 // (Chinese, Japanese, Korean) or a non-ASCII punctuation mark is linked
-// by itself, the text around it left out (cjk_url.go). Upstream's parser
-// links "见：https://…" whole, a URL that goes nowhere.
+// by itself, the text around it left out (cjk_url.go). Without that
+// "见：https://…" is linked whole, a URL that goes nowhere.
 
 // sectionLinks returns the URLs of every link in blk, in order, and the
 // text of every text and link element, concatenated.
@@ -64,7 +64,7 @@ func TestConvert_URLNextToCJK(t *testing.T) {
 		{"邮件foo@example.com 后面", "邮件foo@example.com 后面", []string{"mailto:foo@example.com"}},
 		{"（*https://example.com/a*）", "（*https://example.com/a*）", []string{"https://example.com/a"}},
 		// Without a scheme the runes after the domain stay in its last
-		// label, no TLD matches, and nothing is linked, as upstream.
+		// label, no TLD matches, and nothing is linked.
 		{"见example.com。", "见example.com。", nil},
 		// A solo rune ends a bare URL's path, as a space does.
 		{"https://example.com/中文", "https://example.com/中文", []string{"https://example.com/"}},
@@ -100,9 +100,9 @@ func TestTypesAsBareUrl_SoloRuneEndsIt(t *testing.T) {
 	}
 }
 
-// The cut leaves every other rule upstream's: these bold exactly when
-// upstream's parser bolds them.
-func TestConvert_SoloRunesKeepUpstreamBold(t *testing.T) {
+// The cut leaves every other rule alone: what is bold without a URL near
+// it stays bold.
+func TestConvert_SoloRunesKeepBold(t *testing.T) {
 	cases := []struct {
 		in   string
 		bold string // "" when nothing is bold

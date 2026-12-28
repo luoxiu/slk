@@ -6,7 +6,7 @@ import (
 
 	"charm.land/huh/v2"
 	"charm.land/lipgloss/v2"
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 )
 
 // removeWorkspace presents an interactive picker of configured
@@ -92,7 +92,7 @@ func removeWorkspace() error {
 	}
 
 	fmt.Println(successStyle.Render(fmt.Sprintf("  Removed workspace '%s' (%s).", teamName, teamID)))
-	fmt.Println(dimStyle.Render("  Note: config.toml and cache.db were not modified."))
+	fmt.Println(dimStyle.Render("  Note: config.toml was not modified."))
 	fmt.Println()
 
 	return nil

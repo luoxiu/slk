@@ -152,8 +152,8 @@ func readKWalletPassword(c kwalletConn) ([]byte, error) {
 		return nil, ErrSecretNotFound
 	}
 
-	// open() on a closed wallet raises a modal unlock dialog, which over a
-	// full-screen TUI reads as a hang. Plasma's PAM module unlocks at login, so
+	// open() on a closed wallet raises a modal unlock dialog, which
+	// reads as a hang. Plasma's PAM module unlocks at login, so
 	// a closed wallet is a real "go unlock it".
 	open, err := c.IsOpen(wallet)
 	if err != nil {

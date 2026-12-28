@@ -28,7 +28,7 @@ type reasonKey struct{}
 // a form field and zero times in a query string, with 48 distinct
 // values; the four examples above occur 11, 3, 2 and 6 times
 // respectively. See
-// docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
+// gammons/slk/docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
 func WithReason(ctx context.Context, reason string) context.Context {
 	if reason == "" {
 		return ctx

@@ -8,7 +8,7 @@ import (
 	"path/filepath"
 	"testing"
 
-	"github.com/gammons/slk/internal/slackhttp"
+	"github.com/luoxiu/slk/internal/slackhttp"
 )
 
 func TestDownloadWritesFile(t *testing.T) {

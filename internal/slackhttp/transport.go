@@ -14,8 +14,8 @@
 // anomaly detectors don't flag slk as a non-browser client and sign the user
 // out.
 //
-// See: docs/superpowers/plans/2026-05-20-browser-like-headers.md and GitHub
-// issue #5 for context.
+// See: gammons/slk/docs/superpowers/plans/2026-05-20-browser-like-headers.md and
+// that repository's issue #5.
 package slackhttp
 
 import (
@@ -151,42 +151,13 @@ func (t *BrowserTransport) RoundTrip(req *http.Request) (*http.Response, error) 
 	return inner.RoundTrip(req)
 }
 
-// NewBrowserHTTPClient returns an *http.Client wired up with BrowserTransport
-// and an optional cookie jar. Use this anywhere an http.Client is needed for
-// Slack XHR traffic.
-//
-// NOT for avatars, thumbnails or emoji: those are image loads, and
-// Chrome's image headers differ from its XHR headers in six places.
-// Use NewImageHTTPClient.
-func NewBrowserHTTPClient(jar http.CookieJar) *http.Client {
-	return &http.Client{
-		Transport: &BrowserTransport{Inner: http.DefaultTransport, Counter: DefaultCounter},
-		Jar:       jar,
-	}
-}
-
-// NewImageHTTPClient returns an *http.Client for asset fetches —
-// avatars, file thumbnails, emoji — carrying Chrome's image header set
-// and no telemetry envelope.
-//
-// Asset traffic dominates by volume: a single boot of the official
-// client made 337 CDN requests against 53 workspace-API calls, so
-// getting this set wrong is a bigger divergence than getting the API
-// set wrong.
-func NewImageHTTPClient(jar http.CookieJar) *http.Client {
-	return &http.Client{
-		Transport: &BrowserTransport{Inner: http.DefaultTransport, Dest: DestImage, Counter: DefaultCounter},
-		Jar:       jar,
-	}
-}
-
 // WebSocketHeaders returns the headers Chrome sends on a WebSocket
 // upgrade to Slack. This is deliberately a SMALLER set than the HTTP
 // set in browserHeaderPairs: Chrome omits Accept, all Sec-Fetch-*
 // headers, all sec-ch-ua* client hints, and Priority on a WS handshake.
 //
 // Verified against the status-101 upgrade requests in the 2026-07-30
-// captures. See docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
+// captures. See gammons/slk/docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
 //
 // gorilla/websocket's Dialer owns Connection, Upgrade, and the
 // Sec-Websocket-* set — it rejects a caller-supplied duplicate of any of
@@ -223,7 +194,7 @@ func WebSocketHeaders() http.Header {
 // two non-empty Referers anywhere in the captures are a webfont pointing
 // at its CSS and an image on slack-imgs.com — static subresources, not
 // API calls. See
-// docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
+// gammons/slk/docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
 func browserHeaderPairs() map[string]string {
 	return map[string]string{
 		"User-Agent":         UserAgent(),
@@ -312,7 +283,7 @@ func imageHeaderPairs() map[string]string {
 // slk-specific fingerprint: worse than sending nothing. A bump
 // requires a fresh capture of the real client, with ClientHintUA
 // updated to match. See the "Verified impersonation values" section of
-// docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
+// gammons/slk/docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md.
 const chromeMajor = "150"
 
 // UserAgent returns a Chrome User-Agent appropriate for the host OS.
@@ -470,7 +441,7 @@ func applyEnvelopeQuery(req *http.Request, env *Envelope) {
 		}
 		add("_x_version_ts", env.VersionTS())
 		// The real client varies _x_foreground with browser tab focus
-		// (145/163 carry true). A TUI has no equivalent notion, and
+		// (145/163 carry true). slk has no equivalent notion, and
 		// omitting a param present on 88% of traffic is the larger
 		// divergence, so always send true.
 		add("_x_foreground", "true")
@@ -522,7 +493,7 @@ func applyEnvelopeQuery(req *http.Request, env *Envelope) {
 //
 // Two known residual divergences, both deferred, both recorded in the
 // residual-divergence table in
-// docs/superpowers/plans/2026-07-30-grid-parity-phase1-outcomes.md:
+// gammons/slk/docs/superpowers/plans/2026-07-30-grid-parity-phase1-outcomes.md:
 //
 //   - All 163 captured bodies are multipart/form-data while slk sends
 //     urlencoded.

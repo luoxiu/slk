@@ -12,8 +12,7 @@ import (
 	"github.com/slack-go/slack"
 )
 
-// This file holds the Web API reads the headless `slk` commands need
-// that the TUI's methods do not cover: a bounded history window, a
+// This file holds the Web API reads behind the read commands: a bounded history window, a
 // paginated thread, one page of conversations, one page of users, and
 // a time-sorted search. Errors keep Slack's error code in their text
 // (`thread_not_found`, `channel_not_found`), which callers match on.
@@ -327,8 +326,7 @@ func (c *Client) ReadThreadSubscriptions(ctx context.Context, limit int, isNew f
 }
 
 // AgentUserProfile is GetUserProfileContext for the agent commands: a
-// rate limit's *slack.RateLimitedError carries Slack's own Retry-After,
-// not the 10s cap the TUI waits.
+// rate limit's *slack.RateLimitedError carries Slack's own Retry-After.
 func (c *Client) AgentUserProfile(ctx context.Context, userID string) (*UserProfile, error) {
 	raw, err := c.postForm(ctx, "users.info", url.Values{"user": {userID}})
 	if err != nil {

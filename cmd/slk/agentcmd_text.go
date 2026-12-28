@@ -1,13 +1,11 @@
 package main
 
-// Message text from an agent: Slack mrkdwn, the composer's input, plus
-// markdown's **bold**.
+// Message text from an agent: Slack mrkdwn plus markdown's **bold**.
 //
-// slk's composer takes Slack mrkdwn (*bold*, _italic_, ~strike~) since
-// upstream 0.50, where **x** is not bold: it goes out as "*" + bold x +
-// "*". Agents write markdown, as the Slack MCP and every drafting rule
+// internal/slack/mrkdwn takes Slack mrkdwn (*bold*, _italic_, ~strike~),
+// where **x** is not bold: it goes out as "*" + bold x + "*". Agents write markdown, as the Slack MCP and every drafting rule
 // they follow do, so agentBody turns their **x** into *x* before any
-// text reaches the composer's conversion (send, reply, schedule, edit,
+// text reaches that conversion (send, reply, schedule, edit,
 // draft create and update, a file's comment). Everything else is left
 // as typed, *x* included.
 

@@ -80,8 +80,7 @@ func decodeAgentResponse(method string, raw []byte, err error, out any) error {
 // order given. It goes through the same browser transport (cookie,
 // headers, query-string envelope); the transport adds its body fields
 // (_x_reason, _x_mode, _x_sonic, _x_app_name) to form-encoded bodies
-// only, so this body has none. Its response handling is postForm's,
-// copied: client.go is upstream's and stays untouched.
+// only, so this body has none. Its response handling is postForm's.
 func (c *Client) postMultipart(ctx context.Context, method string, fields []formField) ([]byte, error) {
 	var body bytes.Buffer
 	w := multipart.NewWriter(&body)

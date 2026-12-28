@@ -1,23 +1,8 @@
 package linkscheme
 
 import (
-	"regexp"
 	"testing"
 )
-
-func TestAlternationMatchesEveryPrefix(t *testing.T) {
-	re := regexp.MustCompile(`^(?:` + Alternation + `)`)
-	for _, p := range Prefixes {
-		if !re.MatchString(p + "x") {
-			t.Errorf("Alternation does not match %q", p)
-		}
-	}
-	for _, s := range []string{"javascript:alert(1)", "data:text/html,x", "vbscript:x", "<#C1|x>", "<@U1>", "httpx://a", "HTTP://a"} {
-		if re.MatchString(s) {
-			t.Errorf("Alternation matches %q", s)
-		}
-	}
-}
 
 func TestAlternationIsPinned(t *testing.T) {
 	want := []string{"http://", "https://", "ftp://", "ftps://", "sftp://", "ssh://", "file:", "mailto:", "tel:"}

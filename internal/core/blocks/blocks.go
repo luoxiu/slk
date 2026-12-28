@@ -1,6 +1,6 @@
 // Package blocks holds the parsed Slack Block Kit and legacy attachment
-// data carried on a message. The engine builds these from Slack payloads
-// and the TUI renders them (internal/ui/messages/blockkit).
+// data carried on a message. internal/blockkit builds these from Slack
+// payloads and turns them into text.
 package blocks
 
 import "github.com/slack-go/slack"
@@ -11,10 +11,6 @@ import "github.com/slack-go/slack"
 type Block interface {
 	blockType() string
 }
-
-// TypeName is the Slack block-type string for b ("section", "header",
-// ..., or the original type of an UnknownBlock).
-func TypeName(b Block) string { return b.blockType() }
 
 // SectionBlock is the Slack `section` block: a body of mrkdwn text,
 // optionally with a 2-column field grid and/or a single accessory
@@ -204,70 +200,6 @@ type ActionElement struct {
 	// default style.
 	Style string
 	// Confirm is the button's confirmation step, nil when it has none.
-	Confirm *ActionConfirm
-}
-
-// LegacyAttachment is one entry in Slack's legacy `attachments` array.
-// All fields are optional; render code must guard for empty values.
-type LegacyAttachment struct {
-	Color      string // "good"/"warning"/"danger" or 6-digit hex; "" → theme border
-	Pretext    string // mrkdwn rendered above the colored bar
-	Title      string
-	TitleLink  string // if set, Title is rendered as an OSC-8 hyperlink
-	Text       string // mrkdwn rendered inside the bar
-	Fields     []LegacyField
-	ImageURL   string // optional image rendered inside the bar at full inline width
-	ThumbURL   string // optional small thumbnail rendered to the right of Text
-	Footer     string
-	FooterIcon string // tiny inline image rendered before Footer
-	TS         int64  // unix seconds; 0 means absent
-	// FromURL is the source URL of an unfurl or share. For a message
-	// shared via Slack's "Share message"/forward it is the original's
-	// permalink, which appears nowhere in the sharing message's text.
-	FromURL string
-	// OriginalURL is the link an unfurl was made from (Slack's
-	// original_url). Some unfurls carry it instead of from_url.
-	OriginalURL string
-	AuthorName  string
-	// Blocks holds Block Kit blocks nested inside the attachment.
-	// Slack's newer link-unfurl shape (Linear/Jira/GitHub issue
-	// cards, etc.) carries all visible content here while
-	// Title/Text/Fields are empty. Rendered inside the colored
-	// stripe after the classic fields. nil when absent.
-	Blocks []Block
-	// ID is the attachment's numeric id, echoed back as attachment_id
-	// when one of its Actions is pressed.
-	ID int
-	// CallbackID identifies the interaction to the app that posted it.
-	CallbackID string
-	// Actions are the legacy interactive buttons (and menus) on the
-	// attachment. nil when absent.
-	Actions []LegacyAction
-}
-
-// LegacyField is one entry in a LegacyAttachment's Fields slice.
-// Short controls grid placement: two consecutive Short==true fields
-// share a row.
-type LegacyField struct {
-	Title string
-	Value string
-	Short bool
-}
-
-// LegacyAction is one button (or menu) in a legacy attachment's
-// `actions` array. Pressing it echoes the action back to Slack as
-// received, so every field Slack sent is kept.
-type LegacyAction struct {
-	// ID is the action's "id". slack-go does not decode it; the
-	// WebSocket path fills it from the raw frame.
-	ID    string
-	Name  string
-	Text  string // the button's label
-	Type  string // "button" or "select"
-	Value string
-	Style string // "", "default", "primary" or "danger"
-	// URL, when set, makes the button a link rather than a Slack call.
-	URL     string
 	Confirm *ActionConfirm
 }
 

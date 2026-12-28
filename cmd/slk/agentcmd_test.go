@@ -10,8 +10,8 @@ import (
 	"strings"
 	"testing"
 
-	"github.com/gammons/slk/internal/config"
-	slackclient "github.com/gammons/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/config"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 	"github.com/slack-go/slack"
 )
 
@@ -674,4 +674,11 @@ func TestAgentAuthTestExitCodes(t *testing.T) {
 			}
 		})
 	}
+}
+
+// agentTargetDomain is the workspace subdomain of raw when it is a
+// message link, "" otherwise.
+func agentTargetDomain(raw string) string {
+	_, domain, _, _ := parseAgentLink(raw)
+	return domain
 }

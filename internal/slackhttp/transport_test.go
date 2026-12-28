@@ -242,7 +242,7 @@ func TestUserAgentAndClientHintsShareMajorVersion(t *testing.T) {
 func TestClientHintUAMatchesCapture(t *testing.T) {
 	// Verified value: 1032 requests across five HAR captures of the
 	// Slack web client, 2026-07-30, Chrome 150 on Linux. See
-	// docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md
+	// gammons/slk/docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md
 	// ("Verified impersonation values").
 	//
 	// Chrome permutes the GREASE token and the brand ordering between
@@ -339,7 +339,7 @@ func TestBrowserTransport_HeaderParity(t *testing.T) {
 func TestBrowserHeaderPairsMatchesCapture(t *testing.T) {
 	// Every header a real Chrome 150 sends on a same-site XHR to Slack,
 	// with exact values. Verified against the 2026-07-30 HAR captures;
-	// see docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md
+	// see gammons/slk/docs/superpowers/specs/2026-07-30-enterprise-grid-bootstrap-design.md
 	// ("Verified impersonation values").
 	//
 	// This test is deliberately exact rather than a presence check: a
@@ -562,20 +562,6 @@ func TestBrowserTransport_ImageDestCarriesNoEnvelope(t *testing.T) {
 
 	if raw := got.URL.RawQuery; raw != "" {
 		t.Errorf("image-dest request got envelope params: %q", raw)
-	}
-}
-
-func TestNewImageHTTPClientUsesImageDest(t *testing.T) {
-	c := NewImageHTTPClient(nil)
-	bt, ok := c.Transport.(*BrowserTransport)
-	if !ok {
-		t.Fatalf("NewImageHTTPClient transport is %T; want *BrowserTransport", c.Transport)
-	}
-	if bt.Dest != DestImage {
-		t.Errorf("NewImageHTTPClient Dest = %v; want DestImage", bt.Dest)
-	}
-	if bt.Env != nil {
-		t.Errorf("NewImageHTTPClient Env = %v; want nil (asset fetches carry no envelope)", bt.Env)
 	}
 }
 
@@ -1772,51 +1758,6 @@ func TestBrowserTransport_NilURLWithCounterDoesNotPanic(t *testing.T) {
 	resp.Body.Close()
 	if got := counter.Total(); got != 0 {
 		t.Errorf("Total() = %d; want 0 — a request with no URL names no endpoint", got)
-	}
-}
-
-func TestConstructedClientsTallyToDefaultCounter(t *testing.T) {
-	// Without this, Counter is unreachable from production: the field
-	// is exported, but no constructor set it and no package-level
-	// handle existed, so nothing outside a test could obtain a tally
-	// to read. Every downstream task that quotes a call count depends
-	// on this wiring, so it is pinned behaviourally — a request made
-	// through the returned client must land in DefaultCounter — not by
-	// asserting on the struct field, which would still pass if
-	// RoundTrip stopped consulting it.
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
-	defer srv.Close()
-
-	for _, tc := range []struct {
-		name string
-		ctor func(http.CookieJar) *http.Client
-	}{
-		{"browser", NewBrowserHTTPClient},
-		{"image", NewImageHTTPClient},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
-			// Swap the process-wide counter for an isolated one so
-			// this test neither reads another test's tally nor leaks
-			// into one. The constructor captures whatever
-			// DefaultCounter points at when it runs, so the swap must
-			// precede it.
-			restore := DefaultCounter
-			DefaultCounter = &Counter{}
-			defer func() { DefaultCounter = restore }()
-
-			client := tc.ctor(nil)
-			resp, err := client.Get(srv.URL + "/api/client.counts")
-			if err != nil {
-				t.Fatalf("Get: %v", err)
-			}
-			resp.Body.Close()
-
-			if got := DefaultCounter.Snapshot()["client.counts"]; got != 1 {
-				t.Errorf("DefaultCounter client.counts = %d; want 1 — the client this "+
-					"constructor returns must tally through it (full: %v)",
-					got, DefaultCounter.Snapshot())
-			}
-		})
 	}
 }
 

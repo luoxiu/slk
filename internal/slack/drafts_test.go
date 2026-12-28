@@ -3,22 +3,18 @@ package slackclient
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/slack-go/slack"
 )
-
-// uuidRe is declared in forward_test.go; reused here.
 
 // assertDraftForm compares a draft form with a capture: same fields,
 // same values, nothing extra. Fields in shapes are checked against
@@ -68,49 +64,6 @@ func TestDraftForms_ThreadDestination(t *testing.T) {
 	}
 	if got, want := f.Get("destinations"), `[{"channel_id":"C1","thread_ts":"10.5","broadcast":false}]`; got != want {
 		t.Errorf("destinations = %s, want %s", got, want)
-	}
-}
-
-// drafts.list's kinds, as captured, classify as the spec's table says.
-func TestDraft_KindsFromCapture(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "drafts_list.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var c struct {
-		Response struct {
-			Drafts []Draft `json:"drafts"`
-		} `json:"response"`
-	}
-	if err := json.Unmarshal(raw, &c); err != nil {
-		t.Fatal(err)
-	}
-	d := c.Response.Drafts
-	if len(d) != 6 {
-		t.Fatalf("got %d drafts, want 6", len(d))
-	}
-	want := []struct{ attached, writable bool }{
-		{true, true},   // channel
-		{true, true},   // thread with a user mention
-		{true, true},   // Slackbot DM (user_ids USLACK)
-		{true, true},   // DM thread
-		{false, false}, // unaddressed "New message"
-		{false, false}, // stashed "Save as draft"
-	}
-	for i, w := range want {
-		if d[i].Attached() != w.attached || d[i].Writable() != w.writable {
-			t.Errorf("draft %d: attached=%v writable=%v, want %v %v", i, d[i].Attached(), d[i].Writable(), w.attached, w.writable)
-		}
-	}
-	if d[1].Destinations[0].ThreadTS == "" || len(d[1].Blocks.BlockSet) != 1 {
-		t.Errorf("thread draft decoded as %+v", d[1])
-	}
-	scheduled := d[0]
-	scheduled.DateScheduled = 1
-	files := d[0]
-	files.FileIDs = []string{"F1"}
-	if scheduled.Writable() || files.Writable() {
-		t.Error("a scheduled draft or one with files must not be writable")
 	}
 }
 
@@ -186,60 +139,6 @@ func TestListDrafts_StopsWithoutProgress(t *testing.T) {
 	}
 }
 
-func TestDraftCalls_RefusalIsDraftRejectedError(t *testing.T) {
-	c, _ := newDraftServer(t, map[string][]string{
-		"drafts.create": {`{"ok":false,"error":"attached_draft_exists"}`},
-		"drafts.update": {`{"ok":false,"error":"draft_has_conflict"}`},
-		"drafts.delete": {`{"ok":false,"error":"draft_delete_invalid"}`},
-	})
-	ctx := context.Background()
-	w := DraftWrite{ChannelID: "C1", Text: "x"}
-	if _, err := c.CreateDraft(ctx, w); DraftRejectionCode(err) != "attached_draft_exists" {
-		t.Errorf("create err = %v", err)
-	}
-	if _, err := c.UpdateDraft(ctx, "Dr1", w); DraftRejectionCode(err) != "draft_has_conflict" {
-		t.Errorf("update err = %v", err)
-	}
-	if err := c.DeleteDraft(ctx, "Dr1"); DraftRejectionCode(err) != "draft_delete_invalid" {
-		t.Errorf("delete err = %v", err)
-	}
-	if DraftRejectionCode(context.Canceled) != "" {
-		t.Error("a transport error is not a rejection")
-	}
-}
-
-func TestScheduleDraftCreatesNativeScheduledMessage(t *testing.T) {
-	const at = 1893528245
-	for _, tt := range []struct {
-		name, parent, destinations string
-		broadcast                  bool
-	}{
-		{"channel", "", `[{"channel_id":"C1"}]`, false},
-		{"reply", "10.5", `[{"channel_id":"C1","thread_ts":"10.5","broadcast":false}]`, false},
-		{"broadcast reply", "10.5", `[{"channel_id":"C1","thread_ts":"10.5","broadcast":true}]`, true},
-	} {
-		t.Run(tt.name, func(t *testing.T) {
-			c, srv := newDraftServer(t, map[string][]string{"drafts.create": {
-				`{"ok":true,"draft":{"id":"Dr1","is_from_composer":true,"date_scheduled":1893528245,"destinations":` + tt.destinations + `}}`,
-			}})
-			d, err := c.ScheduleDraft(context.Background(), DraftWrite{ChannelID: "C1", ThreadTS: tt.parent, Text: "hello"}, time.Unix(at, 0), tt.broadcast)
-			if err != nil || d.ID != "Dr1" || d.DateScheduled != at || d.Writable() {
-				t.Fatalf("schedule returned %+v, %v", d, err)
-			}
-			forms := srv.forms["drafts.create"]
-			if len(forms) != 1 || len(srv.forms) != 1 {
-				t.Fatalf("calls = %v, want exactly one drafts.create", srv.forms)
-			}
-			f := forms[0]
-			if f.Get("destinations") != tt.destinations || f.Get("is_from_composer") != "true" || f.Get("date_scheduled") != "1893528245" ||
-				f.Get("attachments") != "[]" || f.Get("file_ids") != "[]" || !uuidRe.MatchString(f.Get("client_msg_id")) ||
-				!strings.Contains(f.Get("blocks"), `"text":"hello"`) || f.Has("draft_id") {
-				t.Errorf("schedule form = %v", f)
-			}
-		})
-	}
-}
-
 func TestScheduleDraftNeedsConfirmedMatchingResponse(t *testing.T) {
 	for _, tt := range []struct {
 		name, body, refusal string
@@ -281,27 +180,6 @@ func TestScheduleDraftRefusesMissingDestinationOrBlankText(t *testing.T) {
 	}
 }
 
-func TestUpdateDraft_ReturnsTheStoredDraft(t *testing.T) {
-	raw, err := os.ReadFile(filepath.Join("testdata", "drafts_update_autosave.json"))
-	if err != nil {
-		t.Fatal(err)
-	}
-	var c struct {
-		Response json.RawMessage `json:"response"`
-	}
-	if err := json.Unmarshal(raw, &c); err != nil {
-		t.Fatal(err)
-	}
-	cl, _ := newDraftServer(t, map[string][]string{"drafts.update": {string(c.Response)}})
-	d, err := cl.UpdateDraft(context.Background(), "Dr0EXAMPLE01", DraftWrite{ChannelID: "C0EXAMPLE01", Text: "draft text 1"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if d.ID != "Dr0EXAMPLE01" || d.LastUpdatedTS != "1795617850.177844" {
-		t.Errorf("draft = %+v", d)
-	}
-}
-
 // drafts.delete is not captured: draft_id and client_last_updated_ts
 // (now, unix ms) follow the clients that call it against live
 // workspaces (see the spec's Evidence).
@@ -315,46 +193,84 @@ func TestDeleteDraft_Form(t *testing.T) {
 	if f.Get("draft_id") != "Dr1" {
 		t.Errorf("draft_id = %q", f.Get("draft_id"))
 	}
-	if ms, err := parseMillis(f.Get("client_last_updated_ts")); err != nil || ms < before {
+	if ms, err := strconv.ParseInt(f.Get("client_last_updated_ts"), 10, 64); err != nil || ms < before {
 		t.Errorf("client_last_updated_ts = %q, want now in unix ms", f.Get("client_last_updated_ts"))
 	}
 }
 
-// chat.postMessage's draft fields are documented by Slack but not
-// captured from the web client.
-func TestSendDraft_PostsDraftFields(t *testing.T) {
-	c, ds := newDraftServer(t, map[string][]string{"chat.postMessage": {`{"ok":true,"ts":"5.0"}`}})
-	ts, mr, err := c.SendDraft(context.Background(), "C1", "10.0", "hi *there*", true,
-		DraftRef{ID: "Dr1", LastUpdatedTS: "1795617850.177844"})
-	if err != nil {
-		t.Fatal(err)
-	}
-	if ts != "5.0" || mr != "hi *there*" {
-		t.Errorf("ts, mrkdwn = %q, %q", ts, mr)
-	}
-	f := ds.forms["chat.postMessage"][0]
-	for k, want := range map[string]string{
-		"draft_id":                      "Dr1",
-		"current_draft_last_updated_ts": "1795617850.177844",
-		"channel":                       "C1",
-		"thread_ts":                     "10.0",
-		"reply_broadcast":               "true",
-		"text":                          "hi *there*",
+func TestScheduleDraftCreatesNativeScheduledMessage(t *testing.T) {
+	const at = 1893528245
+	for _, tt := range []struct {
+		name, parent, destinations string
+		broadcast                  bool
+	}{
+		{"channel", "", `[{"channel_id":"C1"}]`, false},
+		{"reply", "10.5", `[{"channel_id":"C1","thread_ts":"10.5","broadcast":false}]`, false},
+		{"broadcast reply", "10.5", `[{"channel_id":"C1","thread_ts":"10.5","broadcast":true}]`, true},
 	} {
-		if f.Get(k) != want {
-			t.Errorf("%s = %q, want %q", k, f.Get(k), want)
-		}
-	}
-	if !uuidRe.MatchString(f.Get("client_msg_id")) || f.Get("blocks") == "" {
-		t.Errorf("client_msg_id = %q, blocks = %q", f.Get("client_msg_id"), f.Get("blocks"))
+		t.Run(tt.name, func(t *testing.T) {
+			c, srv := newDraftServer(t, map[string][]string{"drafts.create": {
+				`{"ok":true,"draft":{"id":"Dr1","is_from_composer":true,"date_scheduled":1893528245,"destinations":` + tt.destinations + `}}`,
+			}})
+			d, err := c.ScheduleDraft(context.Background(), DraftWrite{ChannelID: "C1", ThreadTS: tt.parent, Text: "hello"}, time.Unix(at, 0), tt.broadcast)
+			if err != nil || d.ID != "Dr1" || d.DateScheduled != at {
+				t.Fatalf("schedule returned %+v, %v", d, err)
+			}
+			forms := srv.forms["drafts.create"]
+			if len(forms) != 1 || len(srv.forms) != 1 {
+				t.Fatalf("calls = %v, want exactly one drafts.create", srv.forms)
+			}
+			f := forms[0]
+			if f.Get("destinations") != tt.destinations || f.Get("is_from_composer") != "true" || f.Get("date_scheduled") != "1893528245" ||
+				f.Get("attachments") != "[]" || f.Get("file_ids") != "[]" || !uuidRe.MatchString(f.Get("client_msg_id")) ||
+				!strings.Contains(f.Get("blocks"), `"text":"hello"`) || f.Has("draft_id") {
+				t.Errorf("schedule form = %v", f)
+			}
+		})
 	}
 }
 
-func TestSendDraft_RefusalIsSlackErrorResponse(t *testing.T) {
-	c, _ := newDraftServer(t, map[string][]string{"chat.postMessage": {`{"ok":false,"error":"draft_already_sent"}`}})
-	_, _, err := c.SendDraft(context.Background(), "C1", "", "hi", false, DraftRef{ID: "Dr1"})
-	var r slack.SlackErrorResponse
-	if !errors.As(err, &r) || r.Err != "draft_already_sent" {
-		t.Errorf("err = %v, want SlackErrorResponse draft_already_sent", err)
+func TestDraftCalls_RefusalIsDraftRejectedError(t *testing.T) {
+	c, _ := newDraftServer(t, map[string][]string{
+		"drafts.create": {`{"ok":false,"error":"attached_draft_exists"}`},
+		"drafts.delete": {`{"ok":false,"error":"draft_delete_invalid"}`},
+	})
+	ctx := context.Background()
+	w := DraftWrite{ChannelID: "C1", Text: "x"}
+	if _, err := c.CreateDraft(ctx, w); DraftRejectionCode(err) != "attached_draft_exists" {
+		t.Errorf("create err = %v", err)
 	}
+	if err := c.DeleteDraft(ctx, "Dr1"); DraftRejectionCode(err) != "draft_delete_invalid" {
+		t.Errorf("delete err = %v", err)
+	}
+	if DraftRejectionCode(context.Canceled) != "" {
+		t.Error("a transport error is not a rejection")
+	}
+}
+
+var uuidRe = regexp.MustCompile(`^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$`)
+
+// capturedForm loads a scrubbed web-client capture and returns its form
+// fields minus token and the _x_* envelope, which postForm and slackhttp
+// own.
+func capturedForm(t *testing.T, name string) url.Values {
+	t.Helper()
+	raw, err := os.ReadFile(filepath.Join("testdata", name))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var c struct {
+		Form [][2]string `json:"form"`
+	}
+	if err := json.Unmarshal(raw, &c); err != nil {
+		t.Fatal(err)
+	}
+	out := url.Values{}
+	for _, kv := range c.Form {
+		if kv[0] == "token" || strings.HasPrefix(kv[0], "_x_") {
+			continue
+		}
+		out.Set(kv[0], kv[1])
+	}
+	return out
 }

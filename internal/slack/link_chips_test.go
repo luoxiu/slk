@@ -14,9 +14,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gammons/slk/internal/slack/mrkdwn"
-	"github.com/gammons/slk/internal/ui/messages/blockkit"
 	"github.com/gorilla/websocket"
+	"github.com/luoxiu/slk/internal/blockkit"
+	"github.com/luoxiu/slk/internal/slack/mrkdwn"
 	"github.com/slack-go/slack"
 )
 

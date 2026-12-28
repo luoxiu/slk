@@ -37,7 +37,7 @@ func scheduleFake(t *testing.T, create func(url.Values) string) *fakeSlack {
 }
 
 // --at schedules the message: one drafts.create carrying the schedule
-// (upstream's ScheduleDraft), nothing posted.
+// (ScheduleDraft), nothing posted.
 func TestScheduledSendAt(t *testing.T) {
 	at := time.Now().Add(3 * time.Hour).Truncate(time.Second)
 	cases := []struct {

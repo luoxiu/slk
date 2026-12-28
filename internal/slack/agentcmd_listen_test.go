@@ -89,67 +89,6 @@ func TestCheckAuthHonoursContext(t *testing.T) {
 	}
 }
 
-// TestWebSocketEndReason ends a live socket in each way listen tells
-// apart; none of the reasons may name an address.
-func TestWebSocketEndReason(t *testing.T) {
-	cases := []struct {
-		name string
-		end  func(server *websocket.Conn, c *Client)
-		want string
-	}{
-		{"close frame", func(s *websocket.Conn, _ *Client) {
-			_ = s.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "secret"), time.Now().Add(time.Second))
-		}, "closed by the server (close code 1001); last frame 0s ago"},
-		{"reset", func(s *websocket.Conn, _ *Client) {
-			_ = s.NetConn().(*net.TCPConn).SetLinger(0)
-			_ = s.Close()
-		}, "connection reset; last frame 0s ago"},
-		{"EOF", func(s *websocket.Conn, _ *Client) { _ = s.Close() }, "EOF without a close frame; last frame 0s ago"},
-		{"silence", func(_ *websocket.Conn, c *Client) {
-			// What the 60s deadline does, without the 60s.
-			_ = c.wsConn.SetReadDeadline(time.Now())
-		}, "timed out waiting for a frame; last frame 0s ago"},
-	}
-	for _, tc := range cases {
-		t.Run(tc.name, func(t *testing.T) {
-			conns := make(chan *websocket.Conn, 1)
-			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
-				if err != nil {
-					t.Errorf("upgrade: %v", err)
-					return
-				}
-				conns <- conn
-			}))
-			defer srv.Close()
-			c := newTestClient(srv)
-			c.wsBaseURL = "ws" + strings.TrimPrefix(srv.URL, "http")
-			got := make(chan struct{}, 1)
-			c.SetWSEventGate(func([]byte) bool { got <- struct{}{}; return false })
-			if err := c.StartWebSocket(&mockEventHandler{}); err != nil {
-				t.Fatal(err)
-			}
-			defer func() { _ = c.StopWebSocket() }()
-			server := <-conns
-			defer server.Close()
-			if err := server.WriteMessage(websocket.TextMessage, []byte(`{"type":"hello"}`)); err != nil {
-				t.Fatal(err)
-			}
-			<-got
-
-			tc.end(server, c)
-			select {
-			case <-c.WsDone():
-			case <-time.After(5 * time.Second):
-				t.Fatal("the socket did not end")
-			}
-			if reason := c.WebSocketEndReason(); reason != tc.want {
-				t.Errorf("reason %q, want %q", reason, tc.want)
-			}
-		})
-	}
-}
-
 // startQuietSocket starts a client against a server that sends first
 // (nothing if empty), then no other data frame, and hands every ping it
 // reads to onPing. The read timeout and ping interval are shortened for
@@ -290,5 +229,73 @@ func TestWebSocketEndReasonSystemTimeout(t *testing.T) {
 	_, _, err = conn.ReadMessage()
 	if got, want := wsEndCause(err), "connection timed out by the system (ETIMEDOUT)"; got != want {
 		t.Errorf("wsEndCause(%v) = %q, want %q", err, got, want)
+	}
+}
+
+// helloHandler says when the socket's hello has been read.
+type helloHandler struct {
+	mockEventHandler
+	got chan struct{}
+}
+
+func (h *helloHandler) OnConnect() { h.got <- struct{}{} }
+
+// TestWebSocketEndReason ends a live socket in each way listen tells
+// apart; none of the reasons may name an address.
+func TestWebSocketEndReason(t *testing.T) {
+	cases := []struct {
+		name string
+		end  func(server *websocket.Conn, c *Client)
+		want string
+	}{
+		{"close frame", func(s *websocket.Conn, _ *Client) {
+			_ = s.WriteControl(websocket.CloseMessage, websocket.FormatCloseMessage(websocket.CloseGoingAway, "secret"), time.Now().Add(time.Second))
+		}, "closed by the server (close code 1001); last frame 0s ago"},
+		{"reset", func(s *websocket.Conn, _ *Client) {
+			_ = s.NetConn().(*net.TCPConn).SetLinger(0)
+			_ = s.Close()
+		}, "connection reset; last frame 0s ago"},
+		{"EOF", func(s *websocket.Conn, _ *Client) { _ = s.Close() }, "EOF without a close frame; last frame 0s ago"},
+		{"silence", func(_ *websocket.Conn, c *Client) {
+			// What the 60s deadline does, without the 60s.
+			_ = c.wsConn.SetReadDeadline(time.Now())
+		}, "timed out waiting for a frame; last frame 0s ago"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			conns := make(chan *websocket.Conn, 1)
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				conn, err := (&websocket.Upgrader{CheckOrigin: func(*http.Request) bool { return true }}).Upgrade(w, r, nil)
+				if err != nil {
+					t.Errorf("upgrade: %v", err)
+					return
+				}
+				conns <- conn
+			}))
+			defer srv.Close()
+			c := newTestClient(srv)
+			c.wsBaseURL = "ws" + strings.TrimPrefix(srv.URL, "http")
+			got := make(chan struct{}, 1)
+			if err := c.StartWebSocket(&helloHandler{got: got}); err != nil {
+				t.Fatal(err)
+			}
+			defer func() { _ = c.StopWebSocket() }()
+			server := <-conns
+			defer server.Close()
+			if err := server.WriteMessage(websocket.TextMessage, []byte(`{"type":"hello"}`)); err != nil {
+				t.Fatal(err)
+			}
+			<-got
+
+			tc.end(server, c)
+			select {
+			case <-c.WsDone():
+			case <-time.After(5 * time.Second):
+				t.Fatal("the socket did not end")
+			}
+			if reason := c.WebSocketEndReason(); reason != tc.want {
+				t.Errorf("reason %q, want %q", reason, tc.want)
+			}
+		})
 	}
 }

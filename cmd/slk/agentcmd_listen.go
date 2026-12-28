@@ -1,27 +1,18 @@
 // This file implements `slk listen`: one JSON line per WebSocket event
-// on stdout until SIGINT, SIGTERM or an auth failure, designed in
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md ("slk listen").
+// on stdout until SIGINT, SIGTERM or an auth failure.
 //
-// The connection loop follows ConnectionManager's (internal/slack/
-// connection.go): StartWebSocket, wait on WsDone, back off from 1s
-// doubling to 30s, start again on the same client. It is written out
-// here instead of reused because ConnectionManager cannot do what the
-// caller relies on:
+// The connection loop: StartWebSocket, wait on WsDone, back off from 1s
+// doubling to 30s, start again on the same client.
 //
-//   - it never stops: a dead token is retried forever and Run returns
-//     nothing, where listen must exit 2;
-//   - it drops why a connection ended: StartWebSocket's error is
-//     swallowed and OnDisconnect takes none, where `disconnected`
-//     carries an `error`;
-//   - it resets the backoff on every completed handshake, so a server
-//     that accepts and hangs up at once is redialled every second;
-//     listen resets only after a connection that stayed up
-//     (listenStableAfter).
+//   - A dead token ends it with exit code 2; anything else is retried.
+//   - `disconnected` carries why the connection ended.
+//   - The backoff resets only after a connection that stayed up
+//     (listenStableAfter), so a server that accepts and hangs up at once
+//     is not redialled every second.
 //
-// Like the TUI, listen watches for the machine waking from sleep
-// (internal/wake). The TUI runs a catch-up then; listen's caller does
-// its own catch-up after every `disconnected`, so a wake drops the
-// connection and dials again.
+// It also watches for the machine waking from sleep (internal/wake).
+// Callers catch up on what they missed after every `disconnected`, so a
+// wake drops the connection and dials again.
 
 package main
 
@@ -34,15 +25,15 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/gammons/slk/internal/mention"
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/wake"
+	"github.com/luoxiu/slk/internal/mention"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/wake"
 	"github.com/slack-go/slack"
 )
 
 const (
-	// listenBackoffMin and listenBackoffMax are ConnectionManager's
-	// bounds: the first retry after 1s, doubling up to 30s.
+	// The first retry comes after listenBackoffMin, doubling up to
+	// listenBackoffMax.
 	listenBackoffMin = time.Second
 	listenBackoffMax = 30 * time.Second
 	// listenStableAfter is how long a connection must have stayed up
@@ -71,8 +62,8 @@ const (
 	// listenStopWait is how long a signal waits for the socket's event
 	// owner to finish before listen exits anyway.
 	listenStopWait = 2 * time.Second
-	// listenWakeInterval and listenWakeThreshold are the TUI's wake
-	// detector settings (cmd/slk/main.go).
+	// How often to look for a wake, and how far the clock must have
+	// jumped beyond that to count as one.
 	listenWakeInterval  = 10 * time.Second
 	listenWakeThreshold = 5 * time.Second
 )
@@ -546,41 +537,10 @@ func (s *listenSession) OnReactionRemoved(channelID, ts, userID, emoji string) {
 
 // OnChannelMarked covers channel_marked, im_marked, group_marked and
 // mpim_marked alike.
-func (s *listenSession) OnChannelMarked(channelID, ts string, _, _ int) {
+func (s *listenSession) OnChannelMarked(channelID, ts string) {
 	s.emit(listenMessageRef{s.l.event("channel_marked"), channelID, ts})
 }
 
-func (s *listenSession) OnThreadMarked(channelID, threadTS, lastRead string, _ slackclient.Subscribed) {
+func (s *listenSession) OnThreadMarked(channelID, threadTS, lastRead string) {
 	s.emit(listenThreadMarked{s.l.event("thread_marked"), channelID, threadTS, lastRead})
 }
-
-// OnDisconnect does nothing: the loop writes `disconnected` once
-// WsDone has closed, with the reason it knows.
-func (s *listenSession) OnDisconnect() {}
-
-// The rest of Slack's events are not part of listen's output.
-
-func (s *listenSession) OnEphemeralMessage(slackclient.EphemeralMessage)             {}
-func (s *listenSession) OnViewOpened(slackclient.View)                               {}
-func (s *listenSession) OnViewUpdated(string, *slackclient.View)                     {}
-func (s *listenSession) OnStarChanged(slackclient.StarChange, bool)                  {}
-func (s *listenSession) OnPresenceChange(string, string)                             {}
-func (s *listenSession) OnUserTyping(string, string)                                 {}
-func (s *listenSession) OnAssistantStatus(slackclient.AssistantStatus)               {}
-func (s *listenSession) OnSelfPresenceChange(string)                                 {}
-func (s *listenSession) OnDNDChange(bool, int64)                                     {}
-func (s *listenSession) OnBadgeCountsUpdated(int)                                    {}
-func (s *listenSession) OnThreadSubscriptionChanged(string, string, string, bool)    {}
-func (s *listenSession) OnConversationOpened(slack.Channel)                          {}
-func (s *listenSession) OnChannelSectionUpserted(slackclient.ChannelSectionUpserted) {}
-func (s *listenSession) OnChannelSectionDeleted(string)                              {}
-func (s *listenSession) OnChannelSectionChannelsUpserted(string, []string)           {}
-func (s *listenSession) OnChannelSectionChannelsRemoved(string, []string)            {}
-func (s *listenSession) OnPrefChange(string, string)                                 {}
-func (s *listenSession) OnMemberJoined(string, string)                               {}
-func (s *listenSession) OnMemberLeft(string, string)                                 {}
-func (s *listenSession) OnUserStatusChange(string, slackclient.UserStatus)           {}
-func (s *listenSession) OnUserInvalidated(string)                                    {}
-func (s *listenSession) OnDNDInvalidated(string)                                     {}
-func (s *listenSession) OnUserDNDChange(string, bool, int64)                         {}
-func (s *listenSession) OnEmojiChanged(string, string, []string, string)             {}

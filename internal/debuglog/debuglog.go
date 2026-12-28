@@ -32,14 +32,13 @@ import (
 var (
 	enabled atomic.Bool
 	logger  *log.Logger
-	reqID   atomic.Uint64
 )
 
 // Init opens slk-debug.log in cwd (truncating) when SLK_DEBUG is set,
 // configures the package-internal logger, and routes the global stdlib
 // log package to the same file. When SLK_DEBUG is unset, Init sets the
 // global stdlib log to io.Discard (so spurious log.Printf calls don't
-// bleed into the user's altscreen TUI) and returns nil, nil.
+// mix into a command's output) and returns nil, nil.
 //
 // Concurrency contract: Init MUST be called from main before any
 // goroutine that may call a category function. The package-level
@@ -84,15 +83,6 @@ func Enabled() bool {
 	return enabled.Load()
 }
 
-// Cache logs a message tagged [cache] for messages-cache and
-// reconciliation events. No-op when !Enabled().
-func Cache(format string, args ...any) {
-	if !enabled.Load() {
-		return
-	}
-	logger.Printf("[cache] "+format, args...)
-}
-
 // Backfill logs a message tagged [backfill] for reconnect-driven
 // history and thread-reply catch-up. No-op when !Enabled().
 func Backfill(format string, args ...any) {
@@ -100,24 +90,6 @@ func Backfill(format string, args ...any) {
 		return
 	}
 	logger.Printf("[backfill] "+format, args...)
-}
-
-// ImgFetch logs a message tagged [imgfetch] for image fetcher
-// lifecycle events. No-op when !Enabled().
-func ImgFetch(format string, args ...any) {
-	if !enabled.Load() {
-		return
-	}
-	logger.Printf("[imgfetch] "+format, args...)
-}
-
-// ImgRender logs a message tagged [imgrender] for image render-sizing
-// and protocol decisions. No-op when !Enabled().
-func ImgRender(format string, args ...any) {
-	if !enabled.Load() {
-		return
-	}
-	logger.Printf("[imgrender] "+format, args...)
 }
 
 // WS logs a message tagged [ws] for WebSocket events. No-op when
@@ -129,29 +101,6 @@ func WS(format string, args ...any) {
 	logger.Printf("[ws] "+format, args...)
 }
 
-// Perf logs a message tagged [perf] for render/cache timing events
-// emitted from the UI hot path (View, buildCache, SetFocused). No-op
-// when !Enabled(). Intended for ad-hoc perf investigation: keep call
-// sites cheap (atomic load + early return) so leaving them in place
-// in production builds has no measurable cost when SLK_DEBUG is unset.
-func Perf(format string, args ...any) {
-	if !enabled.Load() {
-		return
-	}
-	logger.Printf("[perf] "+format, args...)
-}
-
-// Notify logs a message tagged [notify] for notification and status
-// hook events — a failing notify_command / status_command would
-// otherwise fail invisibly, since both run detached from the UI.
-// No-op when !Enabled().
-func Notify(format string, args ...any) {
-	if !enabled.Load() {
-		return
-	}
-	logger.Printf("[notify] "+format, args...)
-}
-
 // General logs a message tagged [general] for miscellaneous events.
 // No-op when !Enabled().
 func General(format string, args ...any) {
@@ -159,14 +108,4 @@ func General(format string, args ...any) {
 		return
 	}
 	logger.Printf("[general] "+format, args...)
-}
-
-// NextReqID returns a process-wide monotonic uint64 starting at 1.
-// The first call returns 1, so the zero value of a uint64 field is
-// a safe "no req_id assigned yet" sentinel for structs that embed
-// an ID (e.g. image.FetchRequest.ReqID). Used to correlate image-fetch
-// lifecycle log lines across the enqueue → http → dispatch → recv
-// stages. Safe to call regardless of Enabled().
-func NextReqID() uint64 {
-	return reqID.Add(1)
 }

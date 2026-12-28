@@ -10,15 +10,11 @@ import (
 
 // This file is what `slk message draft` and `slk message scheduled`
 // (cmd/slk/agentcmd_drafts.go, agentcmd_scheduled.go) need from Slack's
-// drafts API beyond upstream's drafts.go, which they otherwise use as
-// is: ListDrafts, CreateDraft, DeleteDraft and ScheduleDraft.
+// drafts API beyond drafts.go: ListDrafts, CreateDraft, DeleteDraft and ScheduleDraft.
 //
 // Two things are here. ListAllDrafts lists sent and deleted drafts too
-// (`draft list --all`), with upstream's paging. UpdateDraftText updates
-// a draft slk did not make: upstream's UpdateDraft writes the attached
-// draft of the composer (is_from_composer=false, no files, one
-// destination), and an agent may update any draft the user has, a
-// "Save as draft" one or one with files among them.
+// (`draft list --all`). UpdateDraftText updates any draft the user has,
+// a "Save as draft" one or one with files among them.
 
 // ListAllDrafts is ListDrafts with sent and deleted drafts included
 // (drafts.list without is_active).
@@ -28,8 +24,7 @@ func (c *Client) ListAllDrafts(ctx context.Context) ([]Draft, error) {
 
 // UpdateDraftText replaces the text of draft d (as ListDrafts returned
 // it) and keeps the rest: its destinations, its files and whether it is
-// a composer draft. The form is upstream's updateDraftForm, which
-// already carries a single destination as the web client writes it;
+// a composer draft. updateDraftForm already carries a single destination as the web client writes it;
 // files and is_from_composer are put back, and so are destinations when
 // there is not exactly one. A destination goes back as channel_id,
 // thread_ts and broadcast only: drafts.list adds a DM's user_ids, and
@@ -72,8 +67,8 @@ func (c *Client) UpdateDraftText(ctx context.Context, d Draft, text string) (Dra
 }
 
 // AgentRateLimited returns err with a 429 from postForm as the
-// *slack.RateLimitedError WaitOutRateLimit waits out, for upstream's
-// calls (drafts.*), which return postForm's error as it is. Any other
+// *slack.RateLimitedError WaitOutRateLimit waits out, for the
+// drafts.* calls, which return postForm's error as it is. Any other
 // error, and nil, comes back unchanged.
 func AgentRateLimited(err error) error {
 	var rl *rateLimitError

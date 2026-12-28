@@ -12,8 +12,8 @@ import (
 	"testing"
 	"time"
 
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slackhttp"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/slackhttp"
 )
 
 const (

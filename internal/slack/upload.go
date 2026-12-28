@@ -16,29 +16,6 @@ type FileUpload struct {
 	Size     int64
 }
 
-// UploadFiles uploads every file and shares them as one Slack message.
-//
-// Each file is given its own URL from files.getUploadURLExternal and
-// its bytes are uploaded there. One files.completeUploadExternal then
-// carries every file ID, channelID, threadTS when the share is a thread
-// reply, and caption as initial_comment. That single complete call is
-// what makes Slack post one message instead of one per file.
-//
-// progress, when non-nil, reports how many files have had their bytes
-// uploaded: it is called before each file with done equal to the number
-// already finished, and once with done == total after the share
-// succeeds. A failure leaves the final call unsent.
-//
-// An empty files slice shares nothing and returns nil.
-//
-// Size is int64 (matching os.FileInfo.Size()) and is narrowed to int
-// for slack-go. Callers must enforce a reasonable upper bound; this
-// method does not.
-func (c *Client) UploadFiles(ctx context.Context, channelID, threadTS, caption string, files []FileUpload, progress func(done, total int)) error {
-	_, err := c.shareFiles(ctx, channelID, threadTS, caption, files, progress)
-	return err
-}
-
 func (c *Client) shareFiles(ctx context.Context, channelID, threadTS, caption string, files []FileUpload, progress func(done, total int)) ([]slack.FileSummary, error) {
 	if len(files) == 0 {
 		return nil, nil

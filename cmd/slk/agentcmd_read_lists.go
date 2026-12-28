@@ -1,6 +1,5 @@
 // This file implements the read-only agent commands that list things:
-// unreads, search messages, thread list, channel list and user get. See
-// docs/superpowers/specs/2026-11-12-agent-cli-design.md.
+// unreads, search messages, thread list, channel list and user get.
 
 package main
 
@@ -15,7 +14,7 @@ import (
 	"sync"
 	"time"
 
-	slackclient "github.com/gammons/slk/internal/slack"
+	slackclient "github.com/luoxiu/slk/internal/slack"
 	"github.com/slack-go/slack"
 )
 
@@ -262,8 +261,7 @@ func readAgentUnread(ctx context.Context, client *slackclient.Client, lim chan s
 
 // agentHistoryOldest is the oldest to read an unread conversation's
 // history after: its last_read, except Slack's never-read sentinel
-// ("0000000000.000000", or bare "0"; see parseSlackTS in
-// internal/ui/sidebar), which conversations.history refuses as
+// ("0000000000.000000", or bare "0"), which conversations.history refuses as
 // invalid_ts_oldest. A conversation never opened is read from its
 // start instead (the newest max-messages of it).
 func agentHistoryOldest(lastRead string) string {

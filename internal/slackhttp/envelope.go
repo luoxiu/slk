@@ -64,16 +64,6 @@ func (e *Envelope) TeamID() string {
 	return s
 }
 
-// SetVersionTS records the Slack build timestamp reported by
-// client.shouldReload. Ignores empty input so a failed lookup cannot
-// clobber a good value.
-func (e *Envelope) SetVersionTS(ts string) {
-	if ts == "" {
-		return
-	}
-	e.versionTS.Store(ts)
-}
-
 // VersionTS returns the current build timestamp.
 func (e *Envelope) VersionTS() string {
 	s, _ := e.versionTS.Load().(string)

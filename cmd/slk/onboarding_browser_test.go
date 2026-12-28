@@ -8,9 +8,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/gammons/slk/internal/config"
-	slackclient "github.com/gammons/slk/internal/slack"
-	"github.com/gammons/slk/internal/slackdesktop"
+	"github.com/luoxiu/slk/internal/config"
+	slackclient "github.com/luoxiu/slk/internal/slack"
+	"github.com/luoxiu/slk/internal/slackdesktop"
 )
 
 // Shapes of "Copy as cURL" as Chrome and Firefox produce them, trimmed to what
