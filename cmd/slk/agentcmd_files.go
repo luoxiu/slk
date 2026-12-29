@@ -190,6 +190,20 @@ func plainUnsafeLinks(elements []slack.RichTextElement) {
 	}
 }
 
+// agentFileComment is the initial_comment text goes out as.
+// initial_comment takes only Slack mrkdwn, while a send's text may also
+// hold [label](url). Going through the same block a send posts turns
+// those into <url|label>; as typed, Slack shows the brackets.
+func agentFileComment(text string) string {
+	text = strings.TrimSpace(text)
+	block := mrkdwn.Convert(text)
+	if block == nil {
+		return text
+	}
+	plainUnsafeLinks(block.Elements)
+	return blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
+}
+
 // uploadAgentFiles uploads files one at a time with slk's UploadFile
 // (files.getUploadURLExternal, the upload, files.completeUploadExternal),
 // into threadTS when it is set, with comment as the last file's initial
@@ -200,14 +214,7 @@ func plainUnsafeLinks(elements []slack.RichTextElement) {
 // loses that permalink: the files are posted, and failing the command
 // would invite a retry that posts them twice.
 func uploadAgentFiles(ctx context.Context, env *agentEnv, client *slackclient.Client, channelID, threadTS, comment string, files []agentAttachment) error {
-	// initial_comment takes only Slack mrkdwn, while a send's text may
-	// also hold [label](url). Going through the same block a send posts
-	// turns those into <url|label>; as typed, Slack shows the brackets.
-	comment = strings.TrimSpace(comment)
-	if block := mrkdwn.Convert(comment); block != nil {
-		plainUnsafeLinks(block.Elements)
-		comment = blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
-	}
+	comment = agentFileComment(comment)
 	out := agentUploadResult{OK: true, ChannelID: channelID, ThreadTS: threadTS, Files: make([]agentUploadedFile, 0, len(files))}
 	for i, a := range files {
 		caption := ""

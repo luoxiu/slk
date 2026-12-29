@@ -16,6 +16,7 @@ The user has to approve each write, this time. See "Write" in [SKILL.md](../SKIL
   So write bold as `**bold**`. `*bold*`, `_italic_` and `~strikethrough~` get no such space, so they need a space or ASCII punctuation on both sides: `看 *这里* 吧` works, `看*这里*吧` and `看 *这里*，好 吧` show the asterisks; `*背景：* 正文` works, `*背景：*正文` doesn't.
   `` `code` `` may touch full-width punctuation: ``改成 `x`，好`` works. Next to Chinese text it needs a space: ``改成`x`吧`` shows the backticks.
   A link right next to Chinese text is fine: `见：https://x，然后` links only `https://x`.
+  To check how a text comes out, run `slk message preview "text"`. It sends nothing and needs no sign-in. It returns `{"ok":true,"blocks":[…],"file_comment":"…"}`: `blocks` is what a send, reply, edit, scheduled message or draft posts, `file_comment` what the same text becomes with `--attach`. A `*` or `` ` `` left in a `text` shows as typed. A link that an app shows as a card is an ordinary link here; a send may turn it into a chip with a title.
   Mention people with `<@U…>` (a name alone doesn't notify them), channels with `<#C…|name>`, and everyone active with `<!here>`.
 - Adding a reaction that's already there exits 1 with `already_reacted`. Treat it as success.
 - `react`, `edit` and `delete` return `{"ok":true}` or `{"ok":true,"channel_id":"…","ts":"…"}`.

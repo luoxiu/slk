@@ -103,6 +103,7 @@ func agentCommands() []agentCommand {
 		{"message list", "<target> [--thread-ts TS] [--oldest TS] [--latest TS] [--limit N] [--max-body-chars N] [--resolve-users] [--include-reactions] [--download-files]", runAgentMessageList},
 		{"message get", "<target> [--ts TS] [--thread-ts TS] [--max-body-chars N] [--download-files]", runAgentMessageGet},
 		{"message send", "<target> <text> [--thread-ts TS] [--attach PATH]... [--at RFC3339|UNIX | --in 30m|2h|3d] (<text> may be left out with --attach; --at/--in schedule it)", runAgentMessageSend},
+		{"message preview", "<text> (what send would post; sends nothing, needs no sign-in)", runAgentMessagePreview},
 		{"message react add", "<target> <emoji> [--ts TS]", runAgentReactAdd},
 		{"message react remove", "<target> <emoji> [--ts TS]", runAgentReactRemove},
 		{"message edit", "<target> <text> [--ts TS]", runAgentMessageEdit},
@@ -226,7 +227,7 @@ func printAgentCommands(w io.Writer) {
 	fmt.Fprintln(w, "\nEvery command takes --workspace <slug|team id|name|domain>, needed when more than one is signed in; SLK_WORKSPACE, then [general] default_workspace in config.toml, set its default.")
 	fmt.Fprintln(w, "<target> is a channel ID (C…, D…, G…), #channel-name, or a message link.")
 	fmt.Fprintln(w, "Flags may come before or after arguments; everything after -- is an argument.")
-	fmt.Fprintln(w, "SLK_SAFE_MODE=1 refuses send (scheduled or not), edit, delete, react, channel mark, later's writes (all but later list), draft update and delete, and scheduled cancel; draft list and create and scheduled list are allowed.")
+	fmt.Fprintln(w, "SLK_SAFE_MODE=1 refuses send (scheduled or not), edit, delete, react, channel mark, later's writes (all but later list), draft update and delete, and scheduled cancel; preview, draft list and create and scheduled list are allowed.")
 }
 
 // ---------------------------------------------------------------------
