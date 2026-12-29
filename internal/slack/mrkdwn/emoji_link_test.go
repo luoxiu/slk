@@ -3,6 +3,7 @@ package mrkdwn
 import (
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/slack-go/slack"
 )
@@ -65,5 +66,21 @@ func TestConvert_MentionBetweenColons(t *testing.T) {
 		if got.String() != tc.want {
 			t.Errorf("Convert(%q) = %q, want %q", tc.in, got.String(), tc.want)
 		}
+	}
+}
+
+// Links whose ")" was typed full-width, one right after another, do not
+// take twice the time for each.
+func TestConvert_ManyUnclosedLinks(t *testing.T) {
+	in := strings.Repeat("文档:[需求](https://example.com/a）、", 12) + "文档:[需求](https://example.com/b)"
+	done := make(chan *slack.RichTextBlock, 1)
+	go func() { done <- Convert(in) }()
+	select {
+	case blk := <-done:
+		if _, text := sectionLinks(blk); !strings.HasPrefix(text, "文档:[需求](https://example.com/a）、文档:") {
+			t.Errorf("text %q, want it as typed", text)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("still parsing after 5 s")
 	}
 }

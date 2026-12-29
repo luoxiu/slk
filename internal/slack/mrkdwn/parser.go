@@ -21,7 +21,14 @@ type mdState struct {
 	prevTokenKind *kind
 	prevRune      rune // the last rune of that token
 	inCode        lineTicks
+	unclosed      map[bracketAt]bool // the brackets in URLs found to have no match
 	parseAngled   bool
+}
+
+// bracketAt is a bracket, and how the URL part it is in is read (urlPartHandleMatchingBkts).
+type bracketAt struct {
+	at                         pstrings.Position
+	never, sometimes, brackets string
 }
 
 type parserToken = parsec.Combinator[rune, pstrings.Position, mdToken, *mdState]
@@ -195,15 +202,28 @@ func nonTrailedToken(never string, sometimes string) parserString {
 func urlPartHandleMatchingBkts(never string, sometimes string, brackets string) parserString {
 	return func(state *mdState, buf buffer) (string, mdErr) {
 		maybeEmptyUP := parsec.Optional(urlPartHandleMatchingBkts(never, sometimes, brackets), "")
-		withParens := castConcatStrings(parsec.Sequence(0, punctS('('), maybeEmptyUP, punctS(')')))
-		withSqBrkt := castConcatStrings(parsec.Sequence(0, punctS('['), maybeEmptyUP, punctS(']')))
-		withCurly := castConcatStrings(parsec.Sequence(0, punctS('{'), maybeEmptyUP, punctS('}')))
+		// Without a match, a bracket is read again as a plain character, and so is
+		// all that follows it: twice the time for each one, unless remembered.
+		between := func(open, end rune) parserString {
+			pair := castConcatStrings(parsec.Sequence(0, punctS(open), maybeEmptyUP, punctS(end)))
+			return func(state *mdState, buf buffer) (string, mdErr) {
+				key := bracketAt{buf.Position(), never, sometimes, brackets}
+				if nextRune(buf) != open || state.unclosed[key] {
+					return "", parsec.NewParseError(key.at, "expected matching brackets")
+				}
+				s, err := pair(state, buf)
+				if err != nil && state.unclosed != nil {
+					state.unclosed[key] = true
+				}
+				return s, err
+			}
+		}
 		return castConcatStrings(
 			parsec.Some(0, "expected url parts",
 				parsec.Choice("expected url part",
-					try(withParens),
-					try(withSqBrkt),
-					try(withCurly),
+					try(between('(', ')')),
+					try(between('[', ']')),
+					try(between('{', '}')),
 					try(nonTrailedToken(never+"`<>"+brackets, sometimes)),
 				),
 			),
@@ -680,6 +700,6 @@ var block = parsec.Cast(
 // parseAngled determines whether angled tokens (e.g. <@U12345> or <!here>) will be parsed.
 func parseBlock(src string, parseAngled bool) *slack.RichTextBlock {
 	buf := pstrings.Buffer([]rune(src))
-	blk, _ := block(&mdState{parseAngled: parseAngled, inCode: countTicks(src)}, buf)
+	blk, _ := block(&mdState{parseAngled: parseAngled, inCode: countTicks(src), unclosed: map[bracketAt]bool{}}, buf)
 	return blk
 }
