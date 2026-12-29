@@ -1,0 +1,25 @@
+package mrkdwn
+
+import "testing"
+
+// A colon right before a link is text: ":https:" and ":[文档](https:" are
+// no emoji.
+func TestConvert_ColonBeforeLink(t *testing.T) {
+	checkRuns(t, []struct{ in, want string }{
+		{"地址:https://example.com/a", "地址:<https://example.com/a>"},
+		{"see:http://example.com/a ok", "see:<http://example.com/a> ok"},
+		{"see:(https://example.com/a) ok", "see:(<https://example.com/a>) ok"},
+		{"文档:[需求](https://example.com/a)", "文档:<需求>"},
+		{"文档:[a:b](https://example.com/a) 好", "文档:<a:b> 好"},
+		{"文档:<https://example.com/a|需求> 好", "文档:<需求> 好"},
+		{"邮箱:<mailto:a@example.com|小王> 好", "邮箱:<小王> 好"},
+		{"服务:http://localhost:3000/a，再 看", "服务:<http://localhost:3000/a>，再 看"},
+		{":smile:https://example.com/a", "(smile)<https://example.com/a>"},
+		{":+1:[需求](https://example.com/a)", "(+1)<需求>"},
+		// Not before a link: as it was.
+		{":wave::skin-tone-2: :好的: :e-mail:", "(wave::skin-tone-2) (好的) (e-mail)"},
+		{":tada:// 10:30:45", "(tada)// 10(30)45"},
+		{":tada://，好 :tada://x 了", "(tada)//，好 (tada)//x 了"},
+		{"见:这里[需求](https://example.com/a) 好", "见:这里<需求> 好"},
+	})
+}

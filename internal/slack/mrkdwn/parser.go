@@ -3,6 +3,7 @@ package mrkdwn
 import (
 	"errors"
 	"fmt"
+	"regexp"
 	"slices"
 	"strconv"
 
@@ -384,14 +385,22 @@ var integer parsec.Combinator[rune, pstrings.Position, int, *mdState] = parsec.C
 
 // Parse a shortcode emoji
 //
+// A colon that belongs to a link is not part of one: neither the colon
+// right before a link ("文档:[需求](https://…)") nor the one in its scheme
+// ("地址:https://…").
+//
 // Note that skin tones are parsed as separate emoji here and are later merged in [mergeSectionElements]
 func emoji(state *mdState, buf buffer) (slack.RichTextSectionElement, mdErr) {
 	shortcodePart := tokens.Satisfy(lexer, "expected emoji shortcode part", func(t mdToken) bool {
 		return t.Kind != kindWhitespace && t.Kind != kindNewline && t.Lexeme != lexeme(":")
 	})
-	name := parsec.Cast(parsec.Between(punct(':'), parsec.Some(0, "expected shortcode", try(shortcodePart)), punct(':')), toStrings)
+	colon := parsec.Skip(punct(':'), notFollowedBy(labeledLink, "a link"))
+	name := parsec.Cast(parsec.Between(colon, parsec.Some(0, "expected shortcode", try(shortcodePart)), punct(':')), toStrings)
 
 	parser := parsec.Cast(name, func(name string) (slack.RichTextSectionElement, error) {
+		if endsInScheme(name, buf) {
+			return nil, errors.New("a link")
+		}
 		return &slack.RichTextSectionEmojiElement{
 			Type:  slack.RTSEEmoji,
 			Name:  name,
@@ -399,6 +408,46 @@ func emoji(state *mdState, buf buffer) (slack.RichTextSectionElement, mdErr) {
 		}, nil
 	})
 	return parser(state, buf)
+}
+
+// labeledLinkRe matches a link that has its own text, and captures its target.
+var labeledLinkRe = regexp.MustCompile(`^(?:<([^>]+)>|\[[^\]]+\]\(([^\s\[]+)\))`)
+
+// labeledLink succeeds, consuming nothing, at the start of a link that has
+// its own text: "[text](https://…)" or "<https://…>". It matches the characters
+// instead of parsing the link, which is slow with many unclosed ones in a line.
+func labeledLink(_ *mdState, buf buffer) (bool, mdErr) {
+	start := buf.Position()
+	if r := nextRune(buf); r == '[' || r == '<' {
+		var line []rune
+		for r := nextRune(buf); r != 0 && r != '\n'; r = nextRune(buf) {
+			_, _ = buf.Read(true)
+			line = append(line, r)
+		}
+		_ = buf.Seek(start) // a position just read from
+		if m := labeledLinkRe.FindStringSubmatch(string(line)); m != nil && linkscheme.HasPrefix(m[1]+m[2]) {
+			return true, nil
+		}
+	}
+	return false, parsec.NewParseError(start, "expected a link")
+}
+
+// endsInScheme reports whether the colon between name and what buf is at is
+// the one of a web link's scheme: "地址:https" before "//x.com".
+func endsInScheme(name string, buf buffer) bool {
+	start := buf.Position()
+	var next []rune
+	for len(next) < 3 && nextRune(buf) != 0 {
+		next = append(next, nextRune(buf))
+		_, _ = buf.Read(true)
+	}
+	if len(next) > 0 {
+		_ = buf.Seek(start) // a position just read from
+	}
+	if len(next) < 3 || string(next[:2]) != "//" || isSoloRune(next[2]) || strings.ContainsRune(" \t\f\r\n", next[2]) {
+		return false
+	}
+	return slices.ContainsFunc(linkscheme.Prefixes, func(p string) bool { return strings.HasSuffix(name+"://", p) })
 }
 
 // Parse an "angled" slack token, e.g. <@U123456> or <!here>
