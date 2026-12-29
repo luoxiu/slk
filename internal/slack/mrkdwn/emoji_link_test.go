@@ -29,19 +29,21 @@ func TestConvert_ColonBeforeLink(t *testing.T) {
 	})
 }
 
-// Nor is a colon right before a mention the start of an emoji, whose name
-// would take the mention in: nobody would be notified.
-func TestConvert_ColonBeforeMention(t *testing.T) {
+// A mention between two colons is not part of an emoji's name: nobody
+// would be notified.
+func TestConvert_MentionBetweenColons(t *testing.T) {
 	for _, tc := range []struct{ in, want string }{
 		{"负责人:<@U1>，时间:今天", "负责人:{user U1}，时间:今天"},
+		{"负责人:张三<@U1>，时间:今天", "负责人:张三{user U1}，时间:今天"},
+		{"负责人:（<@U1>），时间:今天", "负责人:（{user U1}），时间:今天"},
 		{"cc:<@U1|ann>,<@U2>:ok", "cc:{user U1},{user U2}:ok"},
 		{"通知:<!here>，时间:今天", "通知:{broadcast here}，时间:今天"},
 		{"值班:<!subteam^S1|@ops>，时间:今天", "值班:{usergroup S1}，时间:今天"},
 		{"频道:<#C1|general>，时间:今天", "频道:{channel C1}，时间:今天"},
 		{":smile:<@U1> <@U1>:smile: :smile::<@U1>", "{emoji smile}{user U1} {user U1}{emoji smile} {emoji smile}:{user U1}"},
-		// Not before a mention: as it was.
+		{"提醒:<!channel>，时间:今天", "提醒:<!channel>，时间:今天"},
+		// No mention between them: as it was.
 		{"状态:*正常*，负责人:张三", "状态{emoji *正常*，负责人}张三"},
-		{"提醒:<!channel>，时间:今天", "提醒{emoji <!channel>，时间}今天"},
 	} {
 		var got strings.Builder
 		for _, el := range Convert(tc.in).Elements[0].(*slack.RichTextSection).Elements {

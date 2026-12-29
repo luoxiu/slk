@@ -385,16 +385,17 @@ var integer parsec.Combinator[rune, pstrings.Position, int, *mdState] = parsec.C
 
 // Parse a shortcode emoji
 //
-// A colon right before a link or a mention ("文档:[需求](https://…)",
-// "负责人:<@U…>") is not part of one, nor is the colon in a link's scheme
-// ("地址:https://…").
+// A colon that belongs to a link is not part of one: neither the colon
+// right before a link ("文档:[需求](https://…)") nor the one in its scheme
+// ("地址:https://…"). Nor does a name hold a '<' or '>': the mention in
+// "负责人:张三<@U…>，时间:今天" is a mention.
 //
 // Note that skin tones are parsed as separate emoji here and are later merged in [mergeSectionElements]
 func emoji(state *mdState, buf buffer) (slack.RichTextSectionElement, mdErr) {
 	shortcodePart := tokens.Satisfy(lexer, "expected emoji shortcode part", func(t mdToken) bool {
-		return t.Kind != kindWhitespace && t.Kind != kindNewline && t.Lexeme != lexeme(":")
+		return t.Kind != kindWhitespace && t.Kind != kindNewline && !strings.Contains(":<>", string(t.Lexeme))
 	})
-	colon := parsec.Skip(punct(':'), notFollowedBy(labeledLinkOrMention, "a link or mention"))
+	colon := parsec.Skip(punct(':'), notFollowedBy(labeledLink, "a link"))
 	name := parsec.Cast(parsec.Between(colon, parsec.Some(0, "expected shortcode", try(shortcodePart)), punct(':')), toStrings)
 
 	parser := parsec.Cast(name, func(name string) (slack.RichTextSectionElement, error) {
@@ -410,17 +411,13 @@ func emoji(state *mdState, buf buffer) (slack.RichTextSectionElement, mdErr) {
 	return parser(state, buf)
 }
 
-// mentionRe matches the target of a mention angledToken knows.
-var mentionRe = regexp.MustCompile(`^(?:[@#]|!here$|!subteam\^)`)
-
-// labeledLinkRe matches a link that has its own text or a <…> token, and captures its target.
+// labeledLinkRe matches a link that has its own text, and captures its target.
 var labeledLinkRe = regexp.MustCompile(`^(?:<([^>]+)>|\[[^\]]+\]\(([^\s\[]+)\))`)
 
-// labeledLinkOrMention succeeds, consuming nothing, at the start of a link
-// that has its own text ("[text](https://…)", "<https://…>") or of a
-// mention ("<@U…>", "<!here>"). It matches the characters
+// labeledLink succeeds, consuming nothing, at the start of a link that has
+// its own text: "[text](https://…)" or "<https://…>". It matches the characters
 // instead of parsing the link, which is slow with many unclosed ones in a line.
-func labeledLinkOrMention(_ *mdState, buf buffer) (bool, mdErr) {
+func labeledLink(_ *mdState, buf buffer) (bool, mdErr) {
 	start := buf.Position()
 	if r := nextRune(buf); r == '[' || r == '<' {
 		var line []rune
@@ -429,11 +426,11 @@ func labeledLinkOrMention(_ *mdState, buf buffer) (bool, mdErr) {
 			line = append(line, r)
 		}
 		_ = buf.Seek(start) // a position just read from
-		if m := labeledLinkRe.FindStringSubmatch(string(line)); m != nil && (linkscheme.HasPrefix(m[1]+m[2]) || mentionRe.MatchString(m[1])) {
+		if m := labeledLinkRe.FindStringSubmatch(string(line)); m != nil && linkscheme.HasPrefix(m[1]+m[2]) {
 			return true, nil
 		}
 	}
-	return false, parsec.NewParseError(start, "expected a link or mention")
+	return false, parsec.NewParseError(start, "expected a link")
 }
 
 // endsInScheme reports whether the colon between name and what buf is at is
