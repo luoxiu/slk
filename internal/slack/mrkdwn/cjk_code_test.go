@@ -100,3 +100,43 @@ func TestConvert_OtherStylesKeepTheirBounds(t *testing.T) {
 		}
 	}
 }
+
+// The mark that ends code is not the start of the next: full-width
+// punctuation opens code only after an even number of backticks in the
+// line, and closes it only after an odd one. Else the text between two
+// pieces of code turns into code, and a mention in it notifies nobody.
+func TestConvert_CodeEndingInPunctBeforeText(t *testing.T) {
+	for _, in := range []string{
+		"把`确定删除？`改掉，@张三 看下`“取消”`，好 了",
+		"改`src/`目录，看下`（旧）`，好 了",
+		"把`确定删除？`改成`“确定”`，好 了",
+		// Marks before it that open nothing make the parser read the line again.
+		"*甲 _乙 ~丙 [丁 :戊 把`确定？`改掉，看下`“取消”`，好 了",
+	} {
+		if got := inlineRuns(Convert(in)); got != in {
+			t.Errorf("Convert(%q) = %q, want it as typed", in, got)
+		}
+	}
+	for _, in := range []string{
+		"把`确定删除？`改掉，<@U1> 看下`“取消”`，好 了",
+		"标题`备注：`后面，<!here>别漏了`（选填）`，好 了",
+		"*甲 _乙 [丁 :戊 把`确定？`改掉，<@U1> 看下`“取消”`，好 了",
+	} {
+		blk := Convert(in)
+		found := false
+		for _, el := range blk.Elements[0].(*slack.RichTextSection).Elements {
+			switch el.(type) {
+			case *slack.RichTextSectionUserElement, *slack.RichTextSectionBroadcastElement:
+				found = true
+			}
+		}
+		if !found {
+			t.Errorf("Convert(%q) lost its mention: %s", in, blockJSON(blk))
+		}
+	}
+	checkRuns(t, []struct{ in, want string }{
+		// Reading the line again changes nothing for code after it, and each line counts anew.
+		{"*甲 _乙 ~丙 [丁 :戊 改成 `x`，好 了", "*甲 _乙 ~丙 [丁 :戊 改成 [c:x]，好 了"},
+		{"落单 ` 一个\n改成 `x`，好 了", "落单 ` 一个\n改成 [c:x]，好 了"},
+	})
+}

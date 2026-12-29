@@ -4,7 +4,8 @@ package mrkdwn
 // code, with no space: "改成 `x`，好". The lexer reads those runes as word
 // characters (cjk_url.go says why it stays that way), so a backtick also
 // looks at the rune beside it: '，' bounds code as ',' does, while '改'
-// still belongs to the word.
+// still belongs to the word. Such a mark opens code only where none is
+// open, and closes it only where some is (lineTicks).
 //
 // Only backticks do. '*', '_' and '~' next to such punctuation are as
 // often wildcards, paths and masked names ("（*.go、*.md）", "~/a、~/b",
@@ -13,7 +14,40 @@ package mrkdwn
 import (
 	"unicode"
 	"unicode/utf8"
+
+	pstrings "github.com/okneniz/parsec/strings"
 )
+
+// lineTicks says, for each line and column, whether the backticks before it
+// in its line are odd in number. Punctuation is often the last thing in
+// code, with text right after: "把`确定？`改成`“好”`，". Only the count tells
+// its closing mark from an opening one. It is taken from the text up front:
+// the parser goes back and reads marks again, so counting there would not hold.
+type lineTicks [][]bool
+
+func countTicks(text string) lineTicks {
+	odd := lineTicks{nil}
+	now := false
+	for _, r := range text {
+		line := &odd[len(odd)-1]
+		*line = append(*line, now)
+		switch r {
+		case '`':
+			now = !now
+		case '\r':
+			now = false
+		case '\n':
+			now = false
+			odd = append(odd, nil)
+		}
+	}
+	return odd
+}
+
+func (t lineTicks) oddBefore(p pstrings.Position) bool {
+	line, column := int(p.Line()), int(p.Column())
+	return line < len(t) && column < len(t[line]) && t[line][column]
+}
 
 // codeOpensAfter reports whether a backtick between the runes before and
 // next opens code because before is full-width punctuation.

@@ -20,6 +20,7 @@ type mdState struct {
 	style         *slack.RichTextSectionTextStyle
 	prevTokenKind *kind
 	prevRune      rune // the last rune of that token
+	inCode        lineTicks
 	parseAngled   bool
 }
 
@@ -40,13 +41,13 @@ func leftFlankingDelim(delim rune) parserInline {
 		// If the previous token is a word, consume a non-word token to ensure we're on a word boundary
 		// E.g. foo*bar* should be kept verbatim
 		var content []slack.RichTextSectionElement
-		before := state.prevRune
+		before, inCode := state.prevRune, state.inCode.oddBefore(buf.Position())
 		afterWord := state.prevTokenKind != nil && *state.prevTokenKind == kindWord
 		if afterWord && delim != rune(codeDelim) {
 			return content, parsec.NewParseError(buf.Position(), "expected a word separator")
 		}
 		_, err := parsec.Skip(punct(delim), lookAhead(nonWS()))(state, buf)
-		if err == nil && afterWord && !codeOpensAfter(before, nextRune(buf)) {
+		if err == nil && afterWord && (inCode || !codeOpensAfter(before, nextRune(buf))) {
 			return content, parsec.NewParseError(buf.Position(), "expected a word separator")
 		}
 		return content, err
@@ -63,11 +64,11 @@ func rightFlankingDelim(delim rune) parserInline {
 		if state.prevTokenKind == nil || *state.prevTokenKind == kindWhitespace || *state.prevTokenKind == kindNewline {
 			return content, parsec.NewParseError(buf.Position(), "expected a word boundary")
 		}
-		before := state.prevRune
+		before, inCode := state.prevRune, state.inCode.oddBefore(buf.Position())
 		if _, err := try(punct(delim))(state, buf); err != nil {
 			return content, err
 		}
-		if delim == rune(codeDelim) && codeClosesBefore(before, nextRune(buf)) {
+		if delim == rune(codeDelim) && inCode && codeClosesBefore(before, nextRune(buf)) {
 			return content, nil
 		}
 		_, err := lookAhead(orEOF(nonWord()))(state, buf)
@@ -679,6 +680,6 @@ var block = parsec.Cast(
 // parseAngled determines whether angled tokens (e.g. <@U12345> or <!here>) will be parsed.
 func parseBlock(src string, parseAngled bool) *slack.RichTextBlock {
 	buf := pstrings.Buffer([]rune(src))
-	blk, _ := block(&mdState{parseAngled: parseAngled}, buf)
+	blk, _ := block(&mdState{parseAngled: parseAngled, inCode: countTicks(src)}, buf)
 	return blk
 }
