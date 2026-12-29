@@ -6,10 +6,12 @@
    Check: `go test ./internal/slack -run WebSocket` and `go test ./cmd/slk -run Listen`.
 2. **Typed links next to Chinese, Japanese or Korean text** (`internal/slack/mrkdwn/cjk_url.go`). A link ends where such text or full-width punctuation begins. This happens after parsing, not in the lexer: changing the lexer breaks bold text.
    Check: `go test ./internal/slack/mrkdwn ./internal/blockkit`.
-3. **Bold** (`cmd/slk/agentcmd_text.go`). Agents write `**bold**`, Slack wants `*bold*`. `agentBody` converts it, and adds a space where it touches Chinese text.
-4. **Uploads that fail halfway** (`agentUploadMayHavePosted` in `cmd/slk/agentcmd_files.go`). It recognizes the `completing upload: ` prefix of the errors in `internal/slack/upload.go`.
-5. **Rate limits.** `postForm` returns both a wait capped at 10 seconds (`retryAfter`) and the one Slack asked for (`advised`). Commands wait for `advised`.
-6. **The session store** (`internal/slack/tokenvault*.go`). Each save writes a new keychain item, reads it back, points the file at it, and only then deletes the old one. "Can't read the keychain" and "not signed in" must stay different errors. Never go through `/usr/bin/security`: once it's allowed in, any program can read the session through it. `dropLeakyEnv` stays the first line of `main`.
+3. **Bold** (`cmd/slk/agentcmd_text.go`). Agents write `**bold**`, Slack wants `*bold*`. `agentBody` converts it, and adds a space where it touches Chinese text or full-width punctuation.
+4. **Inline code next to full-width punctuation** (`internal/slack/mrkdwn/cjk_code.go`). Such punctuation bounds a backtick, and only a backtick. Next to `*`, `_` or `~` it doesn't, on purpose: "（*.go、*.md）", "~/a、~/b" and "li***，" would lose their marks.
+   Check: `go test ./internal/slack/mrkdwn`.
+5. **Uploads that fail halfway** (`agentUploadMayHavePosted` in `cmd/slk/agentcmd_files.go`). It recognizes the `completing upload: ` prefix of the errors in `internal/slack/upload.go`.
+6. **Rate limits.** `postForm` returns both a wait capped at 10 seconds (`retryAfter`) and the one Slack asked for (`advised`). Commands wait for `advised`.
+7. **The session store** (`internal/slack/tokenvault*.go`). Each save writes a new keychain item, reads it back, points the file at it, and only then deletes the old one. "Can't read the keychain" and "not signed in" must stay different errors. Never go through `/usr/bin/security`: once it's allowed in, any program can read the session through it. `dropLeakyEnv` stays the first line of `main`.
    Check: `go test ./internal/slack -run Vault`, then the smoke test with a signed build.
 
 ## Before a release

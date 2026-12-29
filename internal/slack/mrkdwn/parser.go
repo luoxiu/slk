@@ -18,6 +18,7 @@ import (
 type mdState struct {
 	style         *slack.RichTextSectionTextStyle
 	prevTokenKind *kind
+	prevRune      rune // the last rune of that token
 	parseAngled   bool
 }
 
@@ -38,10 +39,15 @@ func leftFlankingDelim(delim rune) parserInline {
 		// If the previous token is a word, consume a non-word token to ensure we're on a word boundary
 		// E.g. foo*bar* should be kept verbatim
 		var content []slack.RichTextSectionElement
-		if state.prevTokenKind != nil && *state.prevTokenKind == kindWord {
+		before := state.prevRune
+		afterWord := state.prevTokenKind != nil && *state.prevTokenKind == kindWord
+		if afterWord && delim != rune(codeDelim) {
 			return content, parsec.NewParseError(buf.Position(), "expected a word separator")
 		}
 		_, err := parsec.Skip(punct(delim), lookAhead(nonWS()))(state, buf)
+		if err == nil && afterWord && !codeOpensAfter(before, nextRune(buf)) {
+			return content, parsec.NewParseError(buf.Position(), "expected a word separator")
+		}
 		return content, err
 	}
 }
@@ -56,7 +62,14 @@ func rightFlankingDelim(delim rune) parserInline {
 		if state.prevTokenKind == nil || *state.prevTokenKind == kindWhitespace || *state.prevTokenKind == kindNewline {
 			return content, parsec.NewParseError(buf.Position(), "expected a word boundary")
 		}
-		_, err := parsec.Skip(try(punct(delim)), lookAhead(orEOF(nonWord())))(state, buf)
+		before := state.prevRune
+		if _, err := try(punct(delim))(state, buf); err != nil {
+			return content, err
+		}
+		if delim == rune(codeDelim) && codeClosesBefore(before, nextRune(buf)) {
+			return content, nil
+		}
+		_, err := lookAhead(orEOF(nonWord()))(state, buf)
 		return content, err
 	}
 }

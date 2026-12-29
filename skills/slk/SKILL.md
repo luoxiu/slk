@@ -150,10 +150,9 @@ slk later remove "<message link>"
 
 The easiest things to get wrong. The rest is in [references/writing.md](references/writing.md):
 
-- Text is Slack's mrkdwn. Write bold as `**bold**` (next to Chinese text it gets the space Slack needs; `*bold*` doesn't), links as `[text](https://url)`, and mentions as `<@U…>`. A name alone notifies no one. There are no headings.
+- Text is Slack's mrkdwn. Write bold as `**bold**` (next to Chinese text and full-width punctuation it gets the space Slack needs; `*bold*` doesn't, and its asterisks show), links as `[text](https://url)`, and mentions as `<@U…>`. A name alone notifies no one. There are no headings.
 - After sending, give the user the returned `permalink`. A scheduled message has no link yet, so give them the send time and the `id`.
 - "may still have been scheduled" or "may already have been posted" in an error means it might have gone out. Check first, and don't just retry.
-- In text sent with a file, write links as `<https://url|text>`.
 
 ## Drafts
 

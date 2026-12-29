@@ -155,6 +155,7 @@ func lex() tokens.Lexer[kind, lexeme, *mdState] {
 		tok, err := token(state, buf)
 		if err == nil {
 			state.prevTokenKind = &tok.Kind
+			state.prevRune = lastRune(tok)
 		}
 		return tok, err
 	}
