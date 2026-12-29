@@ -51,10 +51,96 @@ func RichTextToMrkdwn(rt RichTextBlock) string {
 // text element as a literal newline.
 func sectionToMrkdwn(elements []slack.RichTextSectionElement) string {
 	var b strings.Builder
-	for _, e := range elements {
-		b.WriteString(inlineToMrkdwn(e))
+	for len(elements) > 0 {
+		n := styledRunWithCode(elements)
+		if n > 0 {
+			writeStyledRun(&b, elements[:n])
+		} else {
+			n = 1
+			b.WriteString(inlineToMrkdwn(elements[0]))
+		}
+		elements = elements[n:]
 	}
 	return b.String()
+}
+
+// styledRunWithCode returns how many elements at the start of elements are
+// bold, italic or strike, if inline code is among them, else 0.
+func styledRunWithCode(elements []slack.RichTextSectionElement) int {
+	n, code := 0, false
+	for i, e := range elements {
+		if _, ok := e.(*slack.RichTextSectionBroadcastElement); ok {
+			continue // it has no style of its own, and ends none
+		}
+		s := inlineStyle(e)
+		if s == nil || !(s.Bold || s.Italic || s.Strike) {
+			break
+		}
+		n, code = i+1, code || s.Code
+	}
+	if !code {
+		return 0
+	}
+	return n
+}
+
+// writeStyledRun writes elements with each style's marks around the whole
+// stretch that has it: "*改 `x`，好*", not "*改 **`x`**，好*", whose marks
+// Slack would show.
+func writeStyledRun(b *strings.Builder, elements []slack.RichTextSectionElement) {
+	open := "" // the marks open now, outermost first
+	to := func(marks string) {
+		same := 0
+		for same < len(open) && same < len(marks) && open[same] == marks[same] {
+			same++
+		}
+		for i := len(open) - 1; i >= same; i-- {
+			b.WriteByte(open[i])
+		}
+		b.WriteString(marks[same:])
+		open = marks
+	}
+	for _, e := range elements {
+		if s := inlineStyle(e); s != nil {
+			marks := ""
+			for _, m := range []struct {
+				on   bool
+				mark string
+			}{{s.Bold, "*"}, {s.Italic, "_"}, {s.Strike, "~"}, {s.Code, "`"}} {
+				if m.on {
+					marks += m.mark
+				}
+			}
+			to(marks)
+		} else {
+			to(strings.TrimSuffix(open, "`")) // <!here> in code is text, and notifies no one
+		}
+		if t, ok := e.(*slack.RichTextSectionTextElement); ok {
+			b.WriteString(t.Text)
+		} else {
+			b.WriteString(inlineToMrkdwn(e))
+		}
+	}
+	to("")
+}
+
+// inlineStyle is the style of a rich_text_section element, nil when it has none.
+func inlineStyle(e slack.RichTextSectionElement) *slack.RichTextSectionTextStyle {
+	switch v := e.(type) {
+	case *slack.RichTextSectionTextElement:
+		return v.Style
+	case *slack.RichTextSectionLinkElement:
+		return v.Style
+	case *slack.RichTextSectionUserElement:
+		return v.Style
+	case *slack.RichTextSectionChannelElement:
+		return v.Style
+	case *slack.RichTextSectionUserGroupElement:
+		return v.Style
+	case *slack.RichTextSectionEmojiElement:
+		return v.Style
+	}
+	return nil
 }
 
 // inlineToMrkdwn renders one rich_text_section element. Returns "" for

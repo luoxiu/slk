@@ -5,6 +5,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/luoxiu/slk/internal/slack/mrkdwn"
 	"github.com/slack-go/slack"
 )
 
@@ -654,6 +655,32 @@ func TestRichTextToMrkdwn_AttachmentMentionInPreformatted(t *testing.T) {
 		attachmentMentionJSON+`]}]}`)
 	want := "```\nhttps://linear.app/acme/issue/ENG-42/fix-the-thing\n```"
 	if got := RichTextToMrkdwn(rt); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+}
+
+// Bold, italic or strike with inline code in it gets one pair of marks
+// around the whole stretch. A pair per element would end the bold after a
+// space, where Slack shows the marks: "*改 **`x`**，好*".
+func TestRichTextToMrkdwn_StyleWithCodeInIt(t *testing.T) {
+	for _, in := range []string{
+		"*改 `x`，好* 了",
+		"*see `x`, ok* now",
+		"_改 `x`，好_ 和 ~`y` 不要~ 了",
+		"*改 _`x` 和 `y`_，好* 了",
+		"*见 <https://example.com/a|文档>，改 `x`* 了",
+		"*看 <!here> 和 <@U1>，改 `x`* 了",
+		"*`x`* 好 `y`",
+		"*改 `x`<!here><@U1>`y`，好* 了", // a mention in backticks notifies no one
+	} {
+		block := mrkdwn.Convert(in)
+		if got := RichTextToMrkdwn(RichTextBlock{Elements: block.Elements}); got != in {
+			t.Errorf("RichTextToMrkdwn(Convert(%q)) = %q", in, got)
+		}
+	}
+	// Without code in it, a stretch is written as before, a pair per element.
+	block := mrkdwn.Convert("*see <https://example.com/a|this> now* ok")
+	if got, want := RichTextToMrkdwn(RichTextBlock{Elements: block.Elements}), "*see *<https://example.com/a|this>* now* ok"; got != want {
 		t.Errorf("got %q, want %q", got, want)
 	}
 }
