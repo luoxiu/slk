@@ -100,7 +100,14 @@ func textToMarkdown(text string, style *slack.RichTextSectionTextStyle) string {
 
 // literalMentionRe matches text shaped like a Slack mention or
 // broadcast token: <@…>, <#…>, <!…>. A label may hold a '<'.
-var literalMentionRe = regexp.MustCompile(`<([@#!][^>\n]*)>`)
+//
+// mentionOpenRe matches the start of one. Its end may be out of sight: in the
+// next element, or on the next line.
+var (
+	literalMentionRe = regexp.MustCompile(`<[@#!][^>\n]*>`)
+	mentionOpenRe    = regexp.MustCompile(`<([@#!])`)
+	angleEscaper     = strings.NewReplacer("<", "&lt;", ">", "&gt;")
+)
 
 // EscapeLiteralMentions entity-escapes text that would read as a
 // mention when sent, where <!here> typed as text is a broadcast.
@@ -110,7 +117,8 @@ var literalMentionRe = regexp.MustCompile(`<([@#!][^>\n]*)>`)
 // MentionsForEdit. Link-shaped text is left alone: on save it becomes
 // the link it looks like, which pings no one.
 func EscapeLiteralMentions(s string) string {
-	return literalMentionRe.ReplaceAllString(s, "&lt;$1&gt;")
+	s = literalMentionRe.ReplaceAllStringFunc(s, angleEscaper.Replace)
+	return mentionOpenRe.ReplaceAllString(s, "&lt;$1")
 }
 
 // emphasize wraps s in the strike, italic and bold markers style asks
