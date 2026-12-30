@@ -17,7 +17,8 @@ The user has to approve each write, this time. See "Write" in [SKILL.md](../SKIL
   `` `code` `` may touch full-width punctuation: ``改成 `x`，好`` works. Next to Chinese text it needs a space: ``改成`x`吧`` shows the backticks.
   A link right next to Chinese text is fine: `见：https://x，然后` links only `https://x`.
   To check how a text comes out, run `slk message preview "text"`. It sends nothing and needs no sign-in. It returns `{"ok":true,"blocks":[…],"file_comment":"…"}`: `blocks` is what a send, reply, edit, scheduled message or draft posts, `file_comment` what the same text becomes with `--attach`. A `*` or `` ` `` left in a `text` shows as typed. A link that an app shows as a card is an ordinary link here; a send may turn it into a chip with a title.
-  Mention people with `<@U…>` (a name alone doesn't notify them), channels with `<#C…|name>`, and everyone active with `<!here>`.
+  Mention people with `<@U…>` (a name alone doesn't notify them), and channels with `<#C…|name>`.
+  `<!channel>` notifies everyone in the conversation, `<!here>` only those active now, and `<!everyone>` everyone in the workspace (Slack allows it only in the general channel). A plain `@channel` notifies no one. These reach many people at once, so use one only when the user asked for it.
 - Adding a reaction that's already there exits 1 with `already_reacted`. Treat it as success.
 - `react`, `edit` and `delete` return `{"ok":true}` or `{"ok":true,"channel_id":"…","ts":"…"}`.
 - A send with `--attach` returns `{"ok":true,"channel_id","files":[{"id","name","title","permalink"}]}`. There's no `ts`, because Slack adds files to the message later.

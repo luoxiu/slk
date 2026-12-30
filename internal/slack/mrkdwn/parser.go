@@ -506,10 +506,14 @@ func angledToken(state *mdState, buf buffer) (slack.RichTextSectionElement, mdEr
 			return &slack.RichTextSectionUserGroupElement{Type: slack.RTSEUserGroup, UsergroupID: uid, Style: copy(state.style)}, nil
 		},
 	)
-	validBroadcast := parsec.Choice("expected valid broadcast", word("here"), word("everyone"), word("channel"))
-	tokenBroadcast := parsec.Cast(parsec.Skip(punct('!'), validBroadcast), func(uid string) (slack.RichTextSectionElement, error) {
-		return slack.NewRichTextSectionBroadcastElement(uid), nil
-	})
+	// word consumes the word it rejects, so each choice needs its own try.
+	validBroadcast := parsec.Choice("expected valid broadcast", try(word("here")), try(word("everyone")), try(word("channel")))
+	tokenBroadcast := parsec.Cast(
+		parsec.Skip(punct('!'), parsec.SkipAfter(parsec.Optional(try(text), ""), validBroadcast)),
+		func(who string) (slack.RichTextSectionElement, error) {
+			return slack.NewRichTextSectionBroadcastElement(who), nil
+		},
+	)
 	urlPart := castToString(tokens.Satisfy(lexer, "expected url part", func(t mdToken) bool {
 		return t.Kind != kindNewline && t.Lexeme != lexeme(">") && t.Lexeme != lexeme("|")
 	}))

@@ -42,7 +42,7 @@ func TestConvert_MentionBetweenColons(t *testing.T) {
 		{"值班:<!subteam^S1|@ops>，时间:今天", "值班:{usergroup S1}，时间:今天"},
 		{"频道:<#C1|general>，时间:今天", "频道:{channel C1}，时间:今天"},
 		{":smile:<@U1> <@U1>:smile: :smile::<@U1>", "{emoji smile}{user U1} {user U1}{emoji smile} {emoji smile}:{user U1}"},
-		{"提醒:<!channel>，时间:今天", "提醒:<!channel>，时间:今天"},
+		{"提醒:<!channel>，时间:今天", "提醒:{broadcast channel}，时间:今天"},
 		// No mention between them: as it was.
 		{"状态:*正常*，负责人:张三", "状态{emoji *正常*，负责人}张三"},
 	} {
