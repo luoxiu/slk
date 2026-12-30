@@ -60,11 +60,15 @@ func agentContentMrkdwn(m slack.Message) string {
 // agentBlocksMrkdwn is agent-slack's extractMrkdwnFromBlocks: the text
 // of section (text, fields, a button accessory with a URL), actions
 // (buttons with a URL), context (text elements), image and rich_text
-// blocks, one entry per piece, joined by a blank line. Other block
-// types (header, divider, markdown, ...) add nothing. A section's empty
+// blocks, one entry per piece, joined by a blank line. It adds header,
+// markdown and table blocks, which agent-slack leaves out: a program's
+// answer in markdown arrives as those. Headers alone add nothing, so that
+// the message's text, which says more, is used. Others (divider, ...) add
+// nothing. A section's empty
 // text or field still adds an (empty) entry, as agent-slack's does.
 func agentBlocksMrkdwn(blocks []slack.Block) string {
 	var out []string
+	headers := 0
 	for _, b := range blocks {
 		switch b := b.(type) {
 		case *slack.SectionBlock:
@@ -98,6 +102,15 @@ func agentBlocksMrkdwn(blocks []slack.Block) string {
 					out = append(out, t.Text)
 				}
 			}
+		case *slack.HeaderBlock:
+			if isAgentTextObject(b.Text) {
+				out = append(out, "*"+b.Text.Text+"*")
+				headers++
+			}
+		case *slack.MarkdownBlock:
+			out = append(out, b.Text)
+		case *slack.TableBlock:
+			out = append(out, agentTableMrkdwn(b))
 		case *slack.ImageBlock:
 			if b.ImageURL != "" {
 				out = append(out, agentLabeled(b.AltText, b.ImageURL))
@@ -112,7 +125,25 @@ func agentBlocksMrkdwn(blocks []slack.Block) string {
 			}
 		}
 	}
+	if len(out) == headers {
+		return ""
+	}
 	return strings.Join(out, "\n\n")
+}
+
+// agentTableMrkdwn is a table with its cells between bars, a row a line.
+func agentTableMrkdwn(t *slack.TableBlock) string {
+	var rows []string
+	for _, row := range t.Rows {
+		cells := make([]string, len(row))
+		for i, c := range row {
+			if c != nil {
+				cells[i] = strings.ReplaceAll(agentRichTextMrkdwn(c), "\n", " ")
+			}
+		}
+		rows = append(rows, "| "+strings.Join(cells, " | ")+" |")
+	}
+	return strings.Join(rows, "\n")
 }
 
 func isAgentTextObject(t *slack.TextBlockObject) bool {

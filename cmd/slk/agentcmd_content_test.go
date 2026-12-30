@@ -35,7 +35,12 @@ func TestRenderAgentContentMatchesAgentSlack(t *testing.T) {
 		{
 			"section blocks",
 			`{"type":"message","subtype":"bot_message","bot_id":"B0FFF6666","text":"Deploy finished","ts":"1793932813.000100","blocks":[{"type":"header","block_id":"h","text":{"type":"plain_text","text":"Deploy :rocket:","emoji":true}},{"type":"section","block_id":"s1","text":{"type":"mrkdwn","text":"*api* deployed to <https://prod.example.com|prod> by <@U0AAA1111>"},"fields":[{"type":"mrkdwn","text":"*Version*\nv1.2.3"},{"type":"plain_text","text":"Took 3m","emoji":true}],"accessory":{"type":"button","text":{"type":"plain_text","text":"Open"},"url":"https://ci.example.com/run/42","action_id":"open"}},{"type":"divider","block_id":"d"},{"type":"context","block_id":"c","elements":[{"type":"image","image_url":"https://example.com/i.png","alt_text":"ci"},{"type":"mrkdwn","text":"Triggered by :white_check_mark: CI"}]},{"type":"actions","block_id":"a","elements":[{"type":"button","text":{"type":"plain_text","text":"Rollback"},"url":"https://ci.example.com/rollback/42","action_id":"rb"},{"type":"button","text":{"type":"plain_text","text":"Ack"},"action_id":"ack","value":"x"}]},{"type":"image","block_id":"i","image_url":"https://example.com/graph.png","alt_text":"latency graph"}]}`,
-			"*api* deployed to [prod](https://prod.example.com) by @U0AAA1111\n\n*Version*\nv1.2.3\n\nTook 3m\n\nOpen: https://ci.example.com/run/42\n\nTriggered by ✅ CI\n\nRollback: https://ci.example.com/rollback/42\n\nlatency graph: https://example.com/graph.png",
+			"*Deploy 🚀*\n\n*api* deployed to [prod](https://prod.example.com) by @U0AAA1111\n\n*Version*\nv1.2.3\n\nTook 3m\n\nOpen: https://ci.example.com/run/42\n\nTriggered by ✅ CI\n\nRollback: https://ci.example.com/rollback/42\n\nlatency graph: https://example.com/graph.png",
+		},
+		{
+			"an answer in markdown, as Slack returns it",
+			`{"type":"message","user":"U0AAA1111","text":"x","ts":"1793932813.000200","blocks":[{"type":"header","block_id":"h","text":{"type":"plain_text","text":"Status"}},{"type":"table","block_id":"t","rows":[[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"PR"}]}]},{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"State"}]}]}],[{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"link","url":"https://example.com/1","text":"1"}]}]},{"type":"rich_text","elements":[{"type":"rich_text_section","elements":[{"type":"text","text":"merged"}]}]}]]},{"type":"markdown","block_id":"m","text":"**done**"}]}`,
+			"*Status*\n\n| PR | State |\n| [1](https://example.com/1) | merged |\n\n**done**",
 		},
 		{
 			"blocks with nothing to show fall back to text",
