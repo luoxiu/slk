@@ -17,11 +17,23 @@ func TestConvert_Broadcasts(t *testing.T) {
 		"<!channel|channel>":    "channel",
 		"<!everyone|@everyone>": "everyone",
 		// Not broadcasts: they stay as typed.
-		"<!channels>":   "",
-		"<!nobody>":     "",
-		"@channel":      "",
-		"`<!channel>`":  "",
-		"[x](!channel)": "",
+		"<!channels>":  "",
+		"<!nobody>":    "",
+		"@channel":     "",
+		"`<!channel>`": "",
+		// Backticks that don't make code still say it isn't meant.
+		"看`<!channel>`吧":           "",
+		"看`<!here>`吧":              "",
+		"看`<!everyone|everyone>`吧": "",
+		"``<!channel>``":           "",
+		"看`先 <!channel> 再`吧":       "",
+		"*看`<!channel>`吧*":         "",
+		"改 `x`<!here>`y`":          "here",
+		"*改 `x`<!channel>`y`*":     "channel",
+		"<!channel> 看`x`吧":         "channel",
+		"看`x`吧 <!channel>":         "channel",
+		"it`s <!channel>":          "channel",
+		"[x](!channel)":            "",
 	} {
 		got := ""
 		for _, el := range Convert(in).Elements[0].(*slack.RichTextSection).Elements {

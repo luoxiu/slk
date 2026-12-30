@@ -866,6 +866,11 @@ func TestAgentSendAttachCommentLinkIsNoMention(t *testing.T) {
 		"list:\n- [x](@U123ABC)":              "[x](@U123ABC)",
 		"> [x](!here)":                        "[x](!here)",
 		"[<!channel>](https://e.com)":         "<https://e.com|&lt;!channel&gt;>",
+		"看`<!channel>`吧":                      "看`&lt;!channel&gt;`吧",
+		"``<!channel|a<b>``":                  "&lt;!channel|a<b&gt;",
+		"tell `<!channel>`":                   "tell `&lt;!channel&gt;`",
+		"ping <!channel>":                     "ping <!channel>",
+		"ping <!everyone|everyone>":           "ping <!everyone>",
 		"[a](https://e.com/?a=1&b=2) <!here>": "<https://e.com/?a=1&b=2|a> <!here>",
 	} {
 		srv := newUploadFake(t, 0, "")

@@ -18,13 +18,14 @@ import (
 	pstrings "github.com/okneniz/parsec/strings"
 )
 
-// lineTicks says, for each line and column, whether the backticks before it
-// in its line are odd in number. Punctuation is often the last thing in
-// code, with text right after: "把`确定？`改成`“好”`，". Only the count tells
-// its closing mark from an opening one. It is taken from the text up front:
-// the parser goes back and reads marks again, so counting there would not hold.
+// lineTicks says something about the backticks around each line and column.
 type lineTicks [][]bool
 
+// countTicks says whether the backticks before each place in its line are
+// odd in number. Punctuation is often the last thing in code, with text
+// right after: "把`确定？`改成`“好”`，". Only the count tells its closing
+// mark from an opening one. It is taken from the text up front:
+// the parser goes back and reads marks again, so counting there would not hold.
 func countTicks(text string) lineTicks {
 	odd := lineTicks{nil}
 	now := false
@@ -44,7 +45,8 @@ func countTicks(text string) lineTicks {
 	return odd
 }
 
-func (t lineTicks) oddBefore(p pstrings.Position) bool {
+// at reports what t says about the place p.
+func (t lineTicks) at(p pstrings.Position) bool {
 	line, column := int(p.Line()), int(p.Column())
 	return line < len(t) && column < len(t[line]) && t[line][column]
 }

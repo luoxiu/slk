@@ -99,8 +99,8 @@ func textToMarkdown(text string, style *slack.RichTextSectionTextStyle) string {
 }
 
 // literalMentionRe matches text shaped like a Slack mention or
-// broadcast token: <@…>, <#…>, <!…>.
-var literalMentionRe = regexp.MustCompile(`<([@#!][^<>]*)>`)
+// broadcast token: <@…>, <#…>, <!…>. A label may hold a '<'.
+var literalMentionRe = regexp.MustCompile(`<([@#!][^>\n]*)>`)
 
 // EscapeLiteralMentions entity-escapes text that would read as a
 // mention when sent, where <!here> typed as text is a broadcast.

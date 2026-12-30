@@ -21,6 +21,7 @@ type mdState struct {
 	prevTokenKind *kind
 	prevRune      rune // the last rune of that token
 	inCode        lineTicks
+	inTicks       lineTicks          // ticksAround
 	unclosed      map[bracketAt]bool // the brackets in URLs found to have no match
 	parseAngled   bool
 }
@@ -48,7 +49,7 @@ func leftFlankingDelim(delim rune) parserInline {
 		// If the previous token is a word, consume a non-word token to ensure we're on a word boundary
 		// E.g. foo*bar* should be kept verbatim
 		var content []slack.RichTextSectionElement
-		before, inCode := state.prevRune, state.inCode.oddBefore(buf.Position())
+		before, inCode := state.prevRune, state.inCode.at(buf.Position())
 		afterWord := state.prevTokenKind != nil && *state.prevTokenKind == kindWord
 		if afterWord && delim != rune(codeDelim) {
 			return content, parsec.NewParseError(buf.Position(), "expected a word separator")
@@ -71,7 +72,7 @@ func rightFlankingDelim(delim rune) parserInline {
 		if state.prevTokenKind == nil || *state.prevTokenKind == kindWhitespace || *state.prevTokenKind == kindNewline {
 			return content, parsec.NewParseError(buf.Position(), "expected a word boundary")
 		}
-		before, inCode := state.prevRune, state.inCode.oddBefore(buf.Position())
+		before, inCode := state.prevRune, state.inCode.at(buf.Position())
 		if _, err := try(punct(delim))(state, buf); err != nil {
 			return content, err
 		}
@@ -506,11 +507,15 @@ func angledToken(state *mdState, buf buffer) (slack.RichTextSectionElement, mdEr
 			return &slack.RichTextSectionUserGroupElement{Type: slack.RTSEUserGroup, UsergroupID: uid, Style: copy(state.style)}, nil
 		},
 	)
+	inTicks := state.inTicks.at(buf.Position())
 	// word consumes the word it rejects, so each choice needs its own try.
 	validBroadcast := parsec.Choice("expected valid broadcast", try(word("here")), try(word("everyone")), try(word("channel")))
 	tokenBroadcast := parsec.Cast(
 		parsec.Skip(punct('!'), parsec.SkipAfter(parsec.Optional(try(text), ""), validBroadcast)),
 		func(who string) (slack.RichTextSectionElement, error) {
+			if inTicks {
+				return nil, errors.New("a broadcast between backticks")
+			}
 			return slack.NewRichTextSectionBroadcastElement(who), nil
 		},
 	)
@@ -704,6 +709,6 @@ var block = parsec.Cast(
 // parseAngled determines whether angled tokens (e.g. <@U12345> or <!here>) will be parsed.
 func parseBlock(src string, parseAngled bool) *slack.RichTextBlock {
 	buf := pstrings.Buffer([]rune(src))
-	blk, _ := block(&mdState{parseAngled: parseAngled, inCode: countTicks(src), unclosed: map[bracketAt]bool{}}, buf)
+	blk, _ := block(&mdState{parseAngled: parseAngled, inCode: countTicks(src), inTicks: ticksAround(src), unclosed: map[bracketAt]bool{}}, buf)
 	return blk
 }

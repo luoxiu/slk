@@ -156,15 +156,20 @@ type agentUploadedFile struct {
 	Permalink string `json:"permalink,omitempty"`
 }
 
-// plainUnsafeLinks keeps a markdown link from becoming a mention once it
-// is written as <url|label>: [x](!channel) would be <!channel|x>, which
-// notifies everyone. A target without a link scheme goes back to the
-// literal text, and < > in what stays a link are escaped.
-func plainUnsafeLinks(elements []slack.RichTextElement) {
+// plainUnsafeText keeps text and links from becoming mentions once they
+// are written as mrkdwn. A link is written as <url|label>: [x](!channel)
+// would be <!channel|x>, which notifies everyone. A target without a link
+// scheme goes back to the literal text, and < > in what stays a link are
+// escaped. So is a mention left as text, such as one in code.
+func plainUnsafeText(elements []slack.RichTextElement) {
 	label := strings.NewReplacer("<", "&lt;", ">", "&gt;")
 	target := strings.NewReplacer("<", "%3C", ">", "%3E", "|", "%7C")
 	inline := func(els []slack.RichTextSectionElement) {
 		for i, e := range els {
+			if t, ok := e.(*slack.RichTextSectionTextElement); ok {
+				t.Text = blockkit.EscapeLiteralMentions(t.Text)
+				continue
+			}
 			l, ok := e.(*slack.RichTextSectionLinkElement)
 			if !ok {
 				continue
@@ -185,7 +190,7 @@ func plainUnsafeLinks(elements []slack.RichTextElement) {
 		case *slack.RichTextPreformatted:
 			inline(e.Elements)
 		case *slack.RichTextList:
-			plainUnsafeLinks(e.Elements)
+			plainUnsafeText(e.Elements)
 		}
 	}
 }
@@ -200,7 +205,7 @@ func agentFileComment(text string) string {
 	if block == nil {
 		return text
 	}
-	plainUnsafeLinks(block.Elements)
+	plainUnsafeText(block.Elements)
 	return blockkit.RichTextToMrkdwn(blockkit.RichTextBlock{Elements: block.Elements})
 }
 
