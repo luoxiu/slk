@@ -10,6 +10,9 @@
 //     (listenStableAfter), so a server that accepts and hangs up at once
 //     is not redialled every second.
 //
+// A message edited over and over (a bot writing its answer as it goes)
+// is not reported on every edit: listenEdits.
+//
 // It also watches for the machine waking from sleep (internal/wake).
 // Callers catch up on what they missed after every `disconnected`, so a
 // wake drops the connection and dials again.
@@ -22,6 +25,7 @@ import (
 	"fmt"
 	"net"
 	"regexp"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -66,6 +70,11 @@ const (
 	// jumped beyond that to count as one.
 	listenWakeInterval  = 10 * time.Second
 	listenWakeThreshold = 5 * time.Second
+	// A message's first edit is reported at once. Further ones wait until
+	// it has not changed for listenEditQuiet, or for listenEditEvery while
+	// the edits keep coming; then the newest version is reported.
+	listenEditQuiet = 10 * time.Second
+	listenEditEvery = time.Minute
 )
 
 // errListenStopped ends listen without an error: a signal arrived.
@@ -133,6 +142,7 @@ type agentListener struct {
 
 	backoffMin, backoffMax, stableAfter              time.Duration
 	authTimeout, stepTimeout, helloTimeout, stopWait time.Duration
+	editQuiet, editEvery                             time.Duration
 }
 
 func newAgentListener(env *agentEnv, wakes <-chan time.Duration) *agentListener {
@@ -148,6 +158,8 @@ func newAgentListener(env *agentEnv, wakes <-chan time.Duration) *agentListener 
 		stepTimeout:  listenStepTimeout,
 		helloTimeout: listenHelloTimeout,
 		stopWait:     listenStopWait,
+		editQuiet:    listenEditQuiet,
+		editEvery:    listenEditEvery,
 	}
 }
 
@@ -207,7 +219,9 @@ func (l *agentListener) run(ctx context.Context, sock listenSocket) error {
 			reason = startErr.Error()
 		} else {
 			var err error
-			if reason, err = l.await(ctx, sock, s); err != nil {
+			reason, err = l.await(ctx, sock, s)
+			l.flush(ctx, s)
+			if err != nil {
 				return err
 			}
 		}
@@ -478,6 +492,108 @@ type listenSession struct {
 	// hello is set by the connection's first hello. The loop reads it
 	// once WsDone has closed.
 	hello atomic.Bool
+	edits listenEdits
+}
+
+// listenEdits holds back edits that follow each other closely, by
+// message. Reporting each of them would have a caller read every
+// half-written version of an answer. The zero value is ready to use.
+type listenEdits struct {
+	mu   sync.Mutex
+	held map[[2]string]*listenHeldEdit // by channel and ts
+}
+
+type listenHeldEdit struct {
+	next  func() // reports the newest version; nil when it has been
+	sent  time.Time
+	timer *time.Timer
+}
+
+// add takes one edit; report writes it out. It runs now, or later on a
+// timer's goroutine, or in flush, or never when a newer edit replaces it.
+func (e *listenEdits) add(channelID, ts string, quiet, every time.Duration, report func()) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	key := [2]string{channelID, ts}
+	wait := quiet
+	h := e.held[key]
+	if h == nil {
+		report()
+		if e.held == nil {
+			e.held = map[[2]string]*listenHeldEdit{}
+		}
+		h = &listenHeldEdit{sent: time.Now()}
+		e.held[key] = h
+	} else {
+		h.next = report
+		h.timer.Stop()
+		wait = min(quiet, time.Until(h.sent.Add(every)))
+	}
+	e.arm(key, h, wait, quiet)
+}
+
+// arm runs settle after d. A timer that fired just as it was replaced
+// finds it is no longer h's and does nothing.
+func (e *listenEdits) arm(key [2]string, h *listenHeldEdit, d, quiet time.Duration) {
+	var t *time.Timer
+	t = time.AfterFunc(d, func() {
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		if e.held[key] != h || h.timer != t {
+			return
+		}
+		if h.next == nil {
+			delete(e.held, key)
+			return
+		}
+		h.next()
+		h.next, h.sent = nil, time.Now()
+		e.arm(key, h, quiet, quiet)
+	})
+	h.timer = t
+}
+
+// drop forgets a message that was deleted.
+func (e *listenEdits) drop(channelID, ts string) {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	key := [2]string{channelID, ts}
+	if h := e.held[key]; h != nil {
+		h.timer.Stop()
+		delete(e.held, key)
+	}
+}
+
+// flush reports everything held back: the connection is over.
+func (e *listenEdits) flush() {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	for key, h := range e.held {
+		h.timer.Stop()
+		if h.next != nil {
+			h.next()
+		}
+		delete(e.held, key)
+	}
+}
+
+// flush reports the edits s holds back. Stopping does not wait long for a
+// reader that has stopped reading.
+func (l *agentListener) flush(ctx context.Context, s *listenSession) {
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		s.edits.flush()
+	}()
+	select {
+	case <-done:
+		return
+	case <-ctx.Done():
+	}
+	select {
+	case <-done:
+	case <-time.After(l.stopWait):
+	}
 }
 
 var _ slackclient.EventHandler = (*listenSession)(nil)
@@ -515,15 +631,21 @@ func (s *listenSession) OnMessage(channelID, userID, ts, text, threadTS, subtype
 	if edited {
 		m.Edited = &slack.Edited{}
 	}
-	s.emit(listenMessage{
+	line := listenMessage{
 		listenEvent:  s.l.event("message"),
 		agentMessage: encodeAgentMessage(m, channelID, agentMessageDefaults()),
 		Changed:      changed,
 		MentionsMe:   mention.InText(text, s.l.userID),
-	})
+	}
+	if !changed {
+		s.emit(line)
+		return
+	}
+	s.edits.add(channelID, ts, s.l.editQuiet, s.l.editEvery, func() { s.emit(line) })
 }
 
 func (s *listenSession) OnMessageDeleted(channelID, ts string) {
+	s.edits.drop(channelID, ts)
 	s.emit(listenMessageRef{s.l.event("message_deleted"), channelID, ts})
 }
 

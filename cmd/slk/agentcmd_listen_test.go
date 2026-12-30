@@ -914,3 +914,55 @@ func TestListenRedact(t *testing.T) {
 		}
 	}
 }
+
+// TestListenMergesEdits: a message rewritten every moment is reported on
+// its first edit, now and then while it goes on, and once more when it
+// settles; a deleted one is not, and nothing held is lost at the end.
+func TestListenMergesEdits(t *testing.T) {
+	edit := func(ts, text string) string {
+		return `{"type":"message","subtype":"message_changed","channel":"C1","message":{"user":"U1","ts":"` + ts + `","text":"` + text + `"}}`
+	}
+	contents := func(out *listenOutput) string {
+		var got []string
+		for _, line := range out.lines() {
+			var m struct{ Type, Content string }
+			_ = json.Unmarshal([]byte(line), &m)
+			if m.Type == "message" {
+				got = append(got, m.Content)
+			}
+		}
+		return strings.Join(got, " ")
+	}
+	start := func(quiet, every time.Duration) (*listenSession, *listenOutput, func(string)) {
+		out := newListenOutput()
+		l, _ := testListener(out, nil)
+		l.editQuiet, l.editEvery = quiet, every
+		s := &listenSession{l: l}
+		return s, out, func(frame string) { slackclient.DispatchWebSocketEventForTest([]byte(frame), s) }
+	}
+
+	_, out, send := start(50*time.Millisecond, time.Hour)
+	for _, text := range []string{"a", "b", "c", "d"} {
+		send(edit("1.1", text))
+	}
+	out.waitLines(t, 2)
+	if got := contents(out); got != "a d" {
+		t.Errorf("four edits in a row were reported as %q; want the first and the last", got)
+	}
+
+	_, out, send = start(time.Hour, 50*time.Millisecond)
+	send(edit("1.1", "a"))
+	send(edit("1.1", "b"))
+	out.waitLines(t, 2) // still being edited, but editEvery is over
+
+	s, out, send := start(time.Hour, time.Hour)
+	for _, ts := range []string{"1.1", "2.2"} {
+		send(edit(ts, "first"))
+		send(edit(ts, "last"+ts))
+	}
+	send(`{"type":"message","subtype":"message_deleted","channel":"C1","deleted_ts":"2.2"}`)
+	s.edits.flush()
+	if got := contents(out); got != "first first last1.1" {
+		t.Errorf("at the end of the connection: %q", got)
+	}
+}
