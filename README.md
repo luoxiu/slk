@@ -8,7 +8,7 @@ Let Claude Code and other agents read, search, draft and send Slack messages, an
 
 [![release](https://img.shields.io/github/v/release/luoxiu/slk?label=release&color=5b3a8c)](https://github.com/luoxiu/slk/releases/latest) ![macOS and Linux](https://img.shields.io/badge/macOS%20%C2%B7%20Linux-444) [![MIT](https://img.shields.io/badge/license-MIT-444)](LICENSE)
 
-[Install](#install) · [What it does](#what-it-does) · [Security](#security) · [Upgrade](#upgrade) · [FAQ](#faq)
+[Install](#install) · [Agent skill](#agent-skill) · [What it does](#what-it-does) · [Security](#security) · [Upgrade](#upgrade) · [FAQ](#faq)
 
 <img src="docs/assets/agent-cli/hero.gif" width="840" alt="You ask your agent what Elena is asking. It reads the messages with slk and leaves a reply in your Slack drafts. You look it over and press Send.">
 
@@ -17,7 +17,7 @@ Let Claude Code and other agents read, search, draft and send Slack messages, an
 - **No Slack app to create.** It uses your own session, so an agent can read every channel and DM you can.
 - **The agent drafts, you send.** Replies land in your Slack drafts for you to check first.
 - **Fast.** Most searches take under a second, and new messages arrive in about 0.3 seconds ([how we measured](docs/agent-cli/benchmark.md)).
-- **JSON from every command**, ready for an agent to use.
+- **Comes with a skill** that teaches your agent to use it. Every command prints JSON.
 
 > [!WARNING]
 > slk uses the internal API of Slack's web app, not the official one. That may violate Slack's terms of service, so decide for yourself whether to use it.
@@ -29,7 +29,7 @@ Let Claude Code and other agents read, search, draft and send Slack messages, an
 
 ```text
 Read https://raw.githubusercontent.com/luoxiu/slk/main/skills/slk/SKILL.md
-and install slk for me, then add the repo's skills/slk folder as one of your skills
+and install slk for me, then add its skill: npx skills add luoxiu/slk -g
 ```
 
 **Or do it yourself**, with Homebrew:
@@ -48,6 +48,24 @@ slk --add-workspace --browser  # no desktop app: import from your browser
 slk auth test                  # "ok":true means you're set
 ```
 
+**And give your agent the skill:**
+
+```bash
+npx skills add luoxiu/slk -g
+```
+
+## Agent skill
+
+With [the skill](skills/slk/SKILL.md), you paste a Slack link or say "what did I miss in #release?", and your agent knows what to run. It tells the agent:
+
+- which command fits what you asked, and how to read what comes back
+- to get your OK for every message before sending it, and to leave a draft when unsure
+- what to do when you're signed out or Slack returns an error
+
+The command above needs Node.js 22.20 or later, and works with Claude Code, Codex, Cursor and [many more](https://github.com/vercel-labs/skills/blob/main/docs/agents.md). Leave out `-g` to add it to the current project only.
+
+To add it by hand, copy the [skills/slk](skills/slk) folder to where your agent keeps skills. For Claude Code that's `~/.claude/skills/slk`.
+
 ## What it does
 
 | To do this | Run |
@@ -63,7 +81,7 @@ slk auth test                  # "ok":true means you're set
 | See what you saved for later | `slk later list` |
 | Get new messages live, one JSON object per line | `slk listen` |
 
-`slk --help` lists every command. Flags and output are described in [skills/slk](skills/slk/SKILL.md).
+`slk --help` lists every command. Flags and output are described in [the skill](skills/slk/SKILL.md).
 
 ## Security
 
@@ -95,6 +113,7 @@ Reading and creating drafts still work. Sending, editing, deleting and reacting 
 brew update && brew upgrade luoxiu/tap/slk   # installed with brew
 mise use -g github:luoxiu/slk@latest         # installed with mise
 slk --version
+npx skills update slk -g                     # the skill
 ```
 
 If you downloaded it yourself, get the new version from [Releases](https://github.com/luoxiu/slk/releases/latest) and replace the old `slk`. Each release says what changed.
