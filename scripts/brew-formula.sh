@@ -67,6 +67,7 @@ class Slk < Formula
 
   def install
     bin.install "slk"
+    prefix.install "THIRD_PARTY_NOTICES"
   end
 
   def caveats

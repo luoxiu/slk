@@ -152,4 +152,4 @@ slk began as a fork of [gammons/slk](https://github.com/gammons/slk), a Slack cl
 
 This is an unofficial project, not affiliated with Slack Technologies, LLC or Salesforce, Inc. Slack is a trademark of Slack Technologies, LLC.
 
-[MIT](LICENSE)
+[MIT](LICENSE). Code and data from other projects are listed in [THIRD_PARTY_NOTICES](THIRD_PARTY_NOTICES).

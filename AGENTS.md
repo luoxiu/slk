@@ -58,6 +58,7 @@ docs/agent-cli/          maintaining.md, benchmark.md
 - **Search before you write.** Slack calls belong in `internal/slack`; extend the one that's there.
 - **Output is an interface.** Agents and scripts parse the JSON. Adding a field is fine. Renaming or removing one breaks them.
 - **Changed what a command does or prints?** Change `skills/slk` in the same commit. What every task needs goes in `SKILL.md`, the rest in `references/`.
+- **Copied or ported code from another project?** Add it to `THIRD_PARTY_NOTICES` in the same commit. Libraries in `go.mod` get in by themselves at release.
 - **Never print a token or cookie**, not in errors or the debug log either.
 - **A new command that writes** has to refuse to run under `SLK_SAFE_MODE=1`.
 - **Never test writes on the real Slack.** Use the fake one.

@@ -78,6 +78,12 @@ targets=(
 	"linux amd64 x86_64 0"
 )
 
+# The libraries compiled in ask for their licenses to go along.
+{
+	cat THIRD_PARTY_NOTICES
+	scripts/library-licenses.sh
+} >"$stage/THIRD_PARTY_NOTICES"
+
 for t in "${targets[@]}"; do
 	read -r goos goarch arch cgo <<<"$t"
 	name="slk_${version}_${goos}_${arch}"
@@ -91,12 +97,12 @@ for t in "${targets[@]}"; do
 		# Developer ID, not a development certificate: slk checks the same.
 		codesign --verify --strict -R='anchor apple generic and certificate leaf[field.1.2.840.113635.100.6.1.13] exists' "$dir/slk"
 	fi
-	cp README.md LICENSE "$dir/"
+	cp README.md LICENSE "$stage/THIRD_PARTY_NOTICES" "$dir/"
 	chmod 0755 "$dir/slk"
-	chmod 0644 "$dir/README.md" "$dir/LICENSE"
-	# Flat: slk, README.md, LICENSE at the top.
+	chmod 0644 "$dir/README.md" "$dir/LICENSE" "$dir/THIRD_PARTY_NOTICES"
+	# Flat: everything at the top.
 	# COPYFILE_DISABLE keeps macOS's ._ metadata files out.
-	COPYFILE_DISABLE=1 tar -czf "$out/$name.tar.gz" -C "$dir" slk README.md LICENSE
+	COPYFILE_DISABLE=1 tar -czf "$out/$name.tar.gz" -C "$dir" slk README.md LICENSE THIRD_PARTY_NOTICES
 done
 
 (cd "$out" && shasum -a 256 ./*.tar.gz | sed 's| \./| |' | sort -k2 >checksums.txt)
