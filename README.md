@@ -74,7 +74,7 @@ To add it by hand, copy the [skills/slk](skills/slk) folder to where your agent 
 | Search messages | `slk search messages "release" --limit 10` |
 | See what's unread | `slk unreads` |
 | List the threads you follow | `slk thread list` |
-| See how many members a channel has | `slk channel get "#general"` |
+| See how many members a channel has | `slk channel get C123` |
 | Read a message with its files | `slk message get "<message link>" --download-files` |
 | Draft a reply to send yourself | `slk message draft create "<message link>" "text"` |
 | Send right away | `slk message send C123 "text"` |
