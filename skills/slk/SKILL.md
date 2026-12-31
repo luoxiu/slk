@@ -76,6 +76,9 @@ slk thread list --since 1793932809.791579
 slk channel list --limit 999
 slk channel list --limit 999 --cursor "<next_cursor from the last page>"
 
+# One conversation, with how many members it has (num_members)
+slk channel get C123
+
 # Who someone is, by ID, email or username (with or without @); email and username search the whole directory and take a few seconds
 slk user get U012ABCDE
 slk user get ann.lee

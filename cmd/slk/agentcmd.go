@@ -118,6 +118,7 @@ func agentCommands() []agentCommand {
 		{"search messages", "<query> [--after YYYY-MM-DD] [--before YYYY-MM-DD] [--user U] [--limit N]", runAgentSearchMessages},
 		{"thread list", "[--since TS] [--limit N]", runAgentThreadList},
 		{"channel list", "[--limit N] [--cursor C]", runAgentChannelList},
+		{"channel get", "<target> (one conversation, with its number of members)", runAgentChannelGet},
 		{"channel mark", "<target> [--ts TS] [--thread-ts TS]", runAgentChannelMark},
 		{"user get", "<user-id|email|@handle>", runAgentUserGet},
 		{"later list", "[--state in_progress|archived|completed|all] [--limit N] [--max-body-chars N] [--counts-only]", runAgentLaterList},

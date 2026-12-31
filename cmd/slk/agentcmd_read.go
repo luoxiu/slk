@@ -1,6 +1,6 @@
 // This file implements `slk message list` and `slk message get`; the
 // other read-only commands (unreads, search messages, thread list,
-// channel list, user get) are in agentcmd_read_lists.go.
+// channel list, channel get, user get) are in agentcmd_read_lists.go.
 
 package main
 

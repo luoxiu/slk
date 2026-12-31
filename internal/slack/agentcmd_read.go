@@ -171,6 +171,29 @@ func (c *Client) ListConversationsPage(ctx context.Context, limit int, cursor st
 	return resp.Channels, resp.Meta.NextCursor, nil
 }
 
+// ConversationDetails is one conversation with its number of members,
+// nil when Slack did not send it.
+type ConversationDetails struct {
+	ConversationEntry
+	NumMembers *int `json:"num_members"`
+}
+
+// ReadConversation fetches one conversation and its number of members
+// (conversations.info). users.conversations never sends that number,
+// asked for or not (measured 2026-12-31), so ListConversationsPage has
+// none. It decodes the response itself so what Slack left out stays
+// missing.
+func (c *Client) ReadConversation(ctx context.Context, channelID string) (*ConversationDetails, error) {
+	var resp struct {
+		Channel ConversationDetails `json:"channel"`
+	}
+	form := url.Values{"channel": {channelID}, "include_num_members": {"true"}}
+	if err := c.agentPost(ctx, "conversations.info", form, &resp); err != nil {
+		return nil, fmt.Errorf("getting conversation %s: %w", channelID, err)
+	}
+	return &resp.Channel, nil
+}
+
 // ThreadSubscriptionList is what ReadThreadSubscriptions returns.
 type ThreadSubscriptionList struct {
 	Views []ThreadSubscriptionView // newest latest_reply first

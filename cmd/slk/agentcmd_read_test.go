@@ -853,6 +853,41 @@ func TestChannelListEmpty(t *testing.T) {
 }
 
 // ---------------------------------------------------------------------
+// channel get
+// ---------------------------------------------------------------------
+
+// num_members is what Slack sent, 0 included (an archived channel). When
+// Slack left it out or sent null it is absent, never 0.
+func TestChannelGet(t *testing.T) {
+	const channel = `"is_channel":true,"is_group":false,"is_im":false,"is_mpim":false,"is_private":false`
+	for _, tc := range []struct{ name, info, want string }{
+		{"channel", `{"id":"C123","name":"ops","is_channel":true,"is_ext_shared":false,"is_pending_ext_shared":false,"num_members":38}`,
+			`{"id":"C123","name":"ops",` + channel + `,"is_ext_shared":false,"is_pending_ext_shared":false,"num_members":38}`},
+		{"zero", `{"id":"C123","name":"ops","is_channel":true,"num_members":0}`, `{"id":"C123","name":"ops",` + channel + `,"num_members":0}`},
+		{"missing", `{"id":"C123","name":"ops","is_channel":true}`, `{"id":"C123","name":"ops",` + channel + `}`},
+		{"null", `{"id":"C123","name":"ops","is_channel":true,"num_members":null}`, `{"id":"C123","name":"ops",` + channel + `}`},
+		{"dm", `{"id":"C123","is_im":true,"user":"U7","num_members":2}`,
+			`{"id":"C123","name":"","is_channel":false,"is_group":false,"is_im":true,"is_mpim":false,"is_private":false,"user":"U7","num_members":2}`},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := newReadFake(t, map[string]func(url.Values) string{"/api/conversations.info": readFixed(`{"ok":true,"channel":` + tc.info + `}`)})
+			code, out, errOut := runRead(t, srv, "channel", "get", "C123")
+			wantOut(t, code, out, errOut, tc.want)
+			form := srv.requestTo(t, "/api/conversations.info").form
+			if form.Get("channel") != "C123" || form.Get("include_num_members") != "true" {
+				t.Errorf("form = %v", form)
+			}
+		})
+	}
+}
+
+func TestChannelGetNotFound(t *testing.T) {
+	srv := newReadFake(t, map[string]func(url.Values) string{"/api/conversations.info": readFixed(`{"ok":false,"error":"channel_not_found"}`)})
+	code, out, errOut := runRead(t, srv, "channel", "get", "C123")
+	wantFail(t, code, out, errOut, 1, "channel_not_found")
+}
+
+// ---------------------------------------------------------------------
 // user get
 // ---------------------------------------------------------------------
 

@@ -1,5 +1,6 @@
 // This file implements the read-only agent commands that list things:
-// unreads, search messages, thread list, channel list and user get.
+// unreads, search messages, thread list, channel list, channel get
+// and user get.
 
 package main
 
@@ -565,18 +566,54 @@ func runAgentChannelList(ctx context.Context, env *agentEnv, args []string) erro
 		NextCursor string              `json:"next_cursor"`
 	}{Channels: make([]agentChannelEntry, 0, len(channels)), NextCursor: next}
 	for _, ch := range channels {
-		e := agentChannelEntry{
-			ID: ch.ID, Name: ch.Name,
-			IsChannel: ch.IsChannel, IsGroup: ch.IsGroup, IsIM: ch.IsIM,
-			IsMpIM: ch.IsMpIM, IsPrivate: ch.IsPrivate,
-			IsExtShared: ch.IsExtShared, IsPendingExtShared: ch.IsPendingExtShared,
-		}
-		if ch.IsIM {
-			e.User = ch.User
-		}
-		out.Channels = append(out.Channels, e)
+		out.Channels = append(out.Channels, newAgentChannelEntry(ch))
 	}
 	return env.writeJSON(out)
+}
+
+func newAgentChannelEntry(ch slackclient.ConversationEntry) agentChannelEntry {
+	e := agentChannelEntry{
+		ID: ch.ID, Name: ch.Name,
+		IsChannel: ch.IsChannel, IsGroup: ch.IsGroup, IsIM: ch.IsIM,
+		IsMpIM: ch.IsMpIM, IsPrivate: ch.IsPrivate,
+		IsExtShared: ch.IsExtShared, IsPendingExtShared: ch.IsPendingExtShared,
+	}
+	if ch.IsIM {
+		e.User = ch.User
+	}
+	return e
+}
+
+// ---------------------------------------------------------------------
+// channel get
+// ---------------------------------------------------------------------
+
+// agentChannelDetails is a channel list entry with the number of
+// members, left out when Slack did not send it: unknown, not empty.
+type agentChannelDetails struct {
+	agentChannelEntry
+	NumMembers *int `json:"num_members,omitempty"`
+}
+
+// runAgentChannelGet is `slk channel get`: one conversations.info.
+func runAgentChannelGet(ctx context.Context, env *agentEnv, args []string) error {
+	f := newAgentFlags(env, "channel get")
+	workspace := f.workspace()
+	pos, err := f.parseExact(args, "target")
+	if err != nil {
+		return err
+	}
+	client, target, err := openAgentTarget(ctx, env, *workspace, pos[0])
+	if err != nil {
+		return err
+	}
+	ch, err := agentRetryRateLimit(ctx, func() (*slackclient.ConversationDetails, error) {
+		return client.ReadConversation(ctx, target.ChannelID)
+	})
+	if err != nil {
+		return err
+	}
+	return env.writeJSON(agentChannelDetails{newAgentChannelEntry(ch.ConversationEntry), ch.NumMembers})
 }
 
 // ---------------------------------------------------------------------

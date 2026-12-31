@@ -196,6 +196,7 @@ else
 	fi
 	check "message list --include-reactions ... 400" reactions \
 		message list "$channel" --include-reactions --resolve-users --max-body-chars 400
+	check "channel get" channel channel get "$channel"
 	check "message get --ts" get message get "$channel" --ts "$ts"
 	check "user get" user user get "$user"
 fi
